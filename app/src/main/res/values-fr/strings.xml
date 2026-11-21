@@ -38,10 +38,8 @@
     <string name="enable_log_tips">Le journal se désactive automatiquement après 24 heures</string>
     <string name="hide_icon">Masquer l\'icône du lanceur</string>
     <string name="blur">Effet de flou</string>
-    <string name="blur_miuix_only">Le flou n\'est disponible qu\'avec le style MIUI ; Material You utilise des surfaces tonales</string>
     <string name="ui_style">Style d\'interface</string>
     <string name="ui_style_tips">Le style MIUI conserve les formes hyper-elliptiques, le redimensionnement à la pression et le flou supérieur ; Material You suit les couleurs du fond d\'écran avec des coins arrondis, des ondulations et le défilement système.</string>
-    <string name="ui_style_miuix">MIUI</string>
     <string name="ui_style_material_you">Material You</string>
     <string name="app_language">Langue</string>
     <string name="language_follow_system">Suivre le système</string>

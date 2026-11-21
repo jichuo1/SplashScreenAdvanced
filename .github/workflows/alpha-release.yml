@@ -115,12 +115,12 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          python3 -m unittest discover \
+          python3 -B -m unittest discover \
             -s .github/release-templates \
             -p 'test_*.py'
           test_dir="$RUNNER_TEMP/alpha-release-template-test"
           mkdir -p "$test_dir"
-          python3 .github/release-templates/generate_release_notes.py \
+          python3 -B .github/release-templates/generate_release_notes.py \
             --channel alpha \
             --no-llm \
             --repo-root . \
@@ -128,7 +128,7 @@ jobs:
             --release-tag v0.0.0-alpha.0 \
             --commit "$GITHUB_SHA" \
             --changelog-output "$test_dir/ALPHA_CHANGELOG.md"
-          python3 .github/release-templates/render_release_template.py \
+          python3 -B .github/release-templates/render_release_template.py \
             --template .github/release-templates/alpha.md \
             --output "$test_dir/RELEASE_NOTES.md" \
             --version v0.0.0-alpha.0 \
@@ -149,7 +149,7 @@ jobs:
           RELEASE_TAG: ${{ github.event_name == 'workflow_dispatch' && inputs.release_tag || '' }}
         run: |
           set -euo pipefail
-          python3 .github/release-templates/validate_alpha_build.py \
+          python3 -B .github/release-templates/validate_alpha_build.py \
             --gradle-properties app/gradle.properties \
             --release-tag "$RELEASE_TAG" \
             --github-output "$GITHUB_OUTPUT"
@@ -203,7 +203,7 @@ jobs:
           set -euo pipefail
           ./gradlew \
             "-PsplashScreen.releaseVersionName=${EXPECTED_VERSION_NAME}" \
-            :app:assembleDebug :app:testDebugUnitTest :app:minifyReleaseWithR8 \
+            :app:assembleDebug :app:compileDebugAndroidTestKotlin :app:testDebugUnitTest :app:minifyReleaseWithR8 \
             --console=plain --continue
 
   # 完整 lint 交给另一台 runner，与 verify 同时开始（见 android-lint.yml）。

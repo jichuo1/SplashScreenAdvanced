@@ -25,6 +25,18 @@ import kotlin.math.min
  */
 internal object Resampler {
 
+    /** 单线程可复用的中间像素缓冲区（离线批量扫描跨应用复用，减少大数组 GC 抖动） */
+    internal class Scratch {
+        private var buf1 = IntArray(0)
+        private var buf2 = IntArray(0)
+
+        fun ensureScratch1(size: Int): IntArray =
+            if (buf1.size >= size) buf1 else IntArray(size).also { buf1 = it }
+
+        fun ensureScratch2(size: Int): IntArray =
+            if (buf2.size >= size) buf2 else IntArray(size).also { buf2 = it }
+    }
+
     /** LUT 相位精度。32 档对肉眼已无差别, 再高只是徒增构建成本 */
     private const val PHASES = 32
 
@@ -81,17 +93,16 @@ internal object Resampler {
     // ---------------------------------------------------------------- alpha 预乘
 
     /**
-     * alpha 预乘
+     * 原地 alpha 预乘（直接改写并返回 [src]）
      *
      * 插值/滤波必须在预乘域进行, 否则完全透明像素的颜色分量会被"拖"进可见区域, 在图标
      * 边缘形成深色描边(黑边)。这是 SSAA 落地时最容易踩的坑。
      */
     fun premultiply(src: IntArray): IntArray {
-        val out = IntArray(src.size)
         for (i in src.indices) {
             val p = src[i]
             val a = p ushr 24
-            out[i] = when (a) {
+            src[i] = when (a) {
                 255 -> p
                 0 -> 0
                 else -> {
@@ -102,23 +113,22 @@ internal object Resampler {
                 }
             }
         }
-        return out
+        return src
     }
 
-    /** alpha 反预乘（与 [premultiply] 配对） */
+    /** 原地 alpha 反预乘（与 [premultiply] 配对，直接改写并返回 [src]） */
     fun unpremultiply(src: IntArray): IntArray {
-        val out = IntArray(src.size)
         for (i in src.indices) {
             val p = src[i]
             val a = p ushr 24
-            out[i] = if (a == 255 || a == 0) p else {
+            if (a != 255 && a != 0) {
                 val r = (((p shr 16) and 0xFF) * 255 / a).coerceAtMost(255)
                 val g = (((p shr 8) and 0xFF) * 255 / a).coerceAtMost(255)
                 val b = ((p and 0xFF) * 255 / a).coerceAtMost(255)
-                (a shl 24) or (r shl 16) or (g shl 8) or b
+                src[i] = (a shl 24) or (r shl 16) or (g shl 8) or b
             }
         }
-        return out
+        return src
     }
 
     // ---------------------------------------------------------------- 上采样
@@ -131,13 +141,21 @@ internal object Resampler {
      *
      * @param src 已**预乘**的源像素
      */
-    fun upscaleMitchell(src: IntArray, srcW: Int, srcH: Int, dstW: Int, dstH: Int): IntArray {
+    fun upscaleMitchell(
+        src: IntArray,
+        srcW: Int,
+        srcH: Int,
+        dstW: Int,
+        dstH: Int,
+        scratch: Scratch? = null,
+    ): IntArray {
         val lut = MITCHELL_LUT
         val lastSrcX = srcW - 1
         val lastSrcY = srcH - 1
 
         // 水平趟: (srcH, srcW) -> (srcH, dstW)
-        val tmp = IntArray(dstW * srcH)
+        val tmpSize = dstW * srcH
+        val tmp = scratch?.ensureScratch1(tmpSize) ?: IntArray(tmpSize)
         val scaleX = srcW.toFloat() / dstW
         for (y in 0 until srcH) {
             val rowOff = y * srcW
@@ -225,7 +243,7 @@ internal object Resampler {
     // ---------------------------------------------------------------- 锐化
 
     /**
-     * 边缘感知 Unsharp Mask
+     * 边缘感知 Unsharp Mask（原地改写并返还 [src]，复用 [scratch] 中间缓冲）
      *
      * `dst = src + amount × mask × (src - blur)`, 其中 `mask = min(1, 边缘强度 / tau)`。
      * 掩码的作用是**只在有细节处锐化**: 平坦区不会被放大噪点, 强边缘不会产生过冲光晕。
@@ -234,15 +252,22 @@ internal object Resampler {
      * @param tau    边缘掩码阈值（0~255 域）, 建议 8
      * @param src    已**预乘**的像素
      */
-    fun unsharpMask(src: IntArray, w: Int, h: Int, amount: Float, tau: Int): IntArray {
-        if (amount <= 0f || tau <= 0) return src
-        val blur = boxBlurSeparable(src, w, h)
-        val out = IntArray(w * h)
-        for (i in src.indices) {
+    fun unsharpMask(
+        src: IntArray,
+        w: Int,
+        h: Int,
+        amount: Float,
+        tau: Int,
+        scratch: Scratch? = null,
+    ): IntArray {
+        val total = w * h
+        if (amount <= 0f || tau <= 0 || total <= 0) return src
+        val blur = boxBlurSeparable(src, w, h, scratch)
+        for (i in 0 until total) {
             val p = src[i]
             val a = p ushr 24
             if (a == 0) {
-                out[i] = 0
+                src[i] = 0
                 continue
             }
             val q = blur[i]
@@ -256,9 +281,9 @@ internal object Resampler {
             val r = ((p shr 16) and 0xFF) + k * hr
             val g = ((p shr 8) and 0xFF) + k * hg
             val b = (p and 0xFF) + k * hb
-            out[i] = (a shl 24) or (clamp255(r) shl 16) or (clamp255(g) shl 8) or clamp255(b)
+            src[i] = (a shl 24) or (clamp255(r) shl 16) or (clamp255(g) shl 8) or clamp255(b)
         }
-        return out
+        return src
     }
 
     /**
@@ -267,8 +292,9 @@ internal object Resampler {
      * 相比逐像素 9 次读取的二维实现, 分离后每像素只需 6 次读取。
      * 边界按**边缘复制**处理（越界位置复用边界像素）, 全程整数运算。
      */
-    private fun boxBlurSeparable(src: IntArray, w: Int, h: Int): IntArray {
-        val tmp = IntArray(w * h)
+    private fun boxBlurSeparable(src: IntArray, w: Int, h: Int, scratch: Scratch?): IntArray {
+        val total = w * h
+        val tmp = scratch?.ensureScratch1(total) ?: IntArray(total)
         // 水平趟
         for (y in 0 until h) {
             val row = y * w
@@ -282,7 +308,7 @@ internal object Resampler {
             }
         }
         // 垂直趟
-        val out = IntArray(w * h)
+        val out = scratch?.ensureScratch2(total) ?: IntArray(total)
         for (y in 0 until h) {
             val rowUp = (if (y > 0) y - 1 else 0) * w
             val row = y * w

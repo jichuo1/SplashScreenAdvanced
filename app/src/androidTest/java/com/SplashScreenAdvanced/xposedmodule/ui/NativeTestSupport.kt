@@ -6,14 +6,13 @@ import android.os.SystemClock
 import androidx.test.platform.app.InstrumentationRegistry
 import androidx.test.runner.lifecycle.ActivityLifecycleMonitorRegistry
 import androidx.test.runner.lifecycle.Stage
+import com.SplashScreenAdvanced.xposedmodule.SplashScreenAdvancedApp
 import com.SplashScreenAdvanced.xposedmodule.data.Route
 import com.SplashScreenAdvanced.xposedmodule.data.preference.Preferences
-import com.SplashScreenAdvanced.xposedmodule.repository.GlobalPreferencesRepository
 import com.SplashScreenAdvanced.xposedmodule.ui.nativeview.NativeSettingsActivity
 import com.lumen.coacervation.engine.LumenEngine
 import com.lumen.coacervation.engine.model.SkinId
 import org.junit.Assert.assertEquals
-import org.koin.java.KoinJavaComponent
 
 internal object NativeTestSupport {
     private val instrumentation get() = InstrumentationRegistry.getInstrumentation()
@@ -25,11 +24,14 @@ internal object NativeTestSupport {
             }.distinct().filterIsInstance<NativeSettingsActivity>().forEach { it.finish() }
             val context = instrumentation.targetContext
             context.getSystemService(LocaleManager::class.java).applicationLocales = LocaleList.forLanguageTags("en")
-            val repo: GlobalPreferencesRepository = KoinJavaComponent.get(GlobalPreferencesRepository::class.java)
+            val repo = SplashScreenAdvancedApp.container(context).preferencesRepository
             repo.update(Preferences.Module.AUTO_UPDATE_CHECK, false)
             repo.update(Preferences.Module.SPLIT_VIEW, false)
             repo.update(Preferences.Module.UI_STYLE, 0)
-            context.getSharedPreferences("fair_memory_session", 0).edit().putBoolean("pending_restore", false).commit()
+            context.getSharedPreferences("fair_memory_session", 0).edit()
+                .putBoolean("pending_restore", false)
+                .putBoolean("pending_home_tab_restore", false)
+                .commit()
             LumenEngine.selectMaterial(context, SkinId.MATERIAL_YOU)
         }
         SystemClock.sleep(200)

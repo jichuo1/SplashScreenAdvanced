@@ -71,10 +71,10 @@ class XiaomiIconsHelper(private val context: Context, private val classLoader: C
     }
 
     private val loadAppIcon by lazy {
-        appIconsManagerClazz.getDeclaredMethod(
-            "loadAppIcon",
-            classOf<String>(), classOf<Int>(), classOf<ApplicationInfo>(), classOf<PackageManager>()
-        )
+        appIconsManagerClazz.findMethod {
+            name = "loadAppIcon"
+            parameters(String::class, Int::class, ApplicationInfo::class, PackageManager::class)
+        }?.let { it.apply { isAccessible = true } }
     }
 
     /**
@@ -88,10 +88,12 @@ class XiaomiIconsHelper(private val context: Context, private val classLoader: C
         runCatching {
             val dep = "com.android.systemui.Dependency".toClassOrNull(loader = classLoader)
                 ?: return@runCatching null
-            val sDep = dep.getDeclaredField("sDependency").apply { isAccessible = true }.get(null)
+            val sDep = dep.findField { name = "sDependency" }?.getValueFrom<Any, Any>(null)
                 ?: return@runCatching null
-            sDep.javaClass.getDeclaredMethod("getDependencyInner", Class::class.java)
-                .apply { isAccessible = true } to sDep
+            sDep.javaClass.findMethod {
+                name = "getDependencyInner"
+                parameters(Class::class)
+            }?.let { it.apply { isAccessible = true } to sDep }
         }.getOrNull()
     }
 
@@ -115,12 +117,10 @@ class XiaomiIconsHelper(private val context: Context, private val classLoader: C
     }
 
     private val getCustomizedIconMethod by lazy {
-        runCatching {
-            iconCustomizerClazz?.getDeclaredMethod(
-                "getCustomizedIcon",
-                Context::class.java, String::class.java, String::class.java, Drawable::class.java
-            )?.apply { isAccessible = true }
-        }.getOrNull()
+        iconCustomizerClazz?.findMethod {
+            name = "getCustomizedIcon"
+            parameters(Context::class, String::class, String::class, Drawable::class)
+        }?.apply { isAccessible = true }
     }
 
     private val launcherApps by lazy {
@@ -141,9 +141,10 @@ class XiaomiIconsHelper(private val context: Context, private val classLoader: C
 
     /** `UserHandle.of(int)` 是 @SystemApi 隐藏方法, 反射一次缓存 */
     private val userHandleOf by lazy {
-        runCatching {
-            UserHandle::class.java.getDeclaredMethod("of", Int::class.java).apply { isAccessible = true }
-        }.getOrNull()
+        UserHandle::class.java.findMethod {
+            name = "of"
+            parameters(Int::class)
+        }?.apply { isAccessible = true }
     }
 
     private val drawableUtilsClazz by lazy {
@@ -374,7 +375,7 @@ class XiaomiIconsHelper(private val context: Context, private val classLoader: C
 
         // 1. MIUI SystemUI 内置完美图标
         runCatching {
-            loadAppIcon.invoke(appIconsManager, packageName, userId, applicationInfo, pm) as? Drawable
+            loadAppIcon?.invoke(appIconsManager, packageName, userId, applicationInfo, pm) as? Drawable
         }.getOrNull()?.let {
             logIconOutcomeOnce(packageName, "loadAppIcon")
             return it

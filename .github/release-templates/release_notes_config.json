@@ -2,8 +2,7 @@
   "product_name": "SplashScreenAdvanced",
   "product_context": "libxposed 模块，作用于系统界面（SystemUI）与系统框架，自定义 Android 原生应用启动遮罩（Splash Screen）：强制显示/隐藏启动遮罩、替换或增强图标、调整背景与动画，并提供离线图标超分等画质功能。模块自身有设置界面。",
   "user_text_paths": [
-    "app/src/main/res/values-zh-rCN/strings.xml",
-    "hyperx-compose/src/main/res/values-zh-rCN/strings.xml"
+    "app/src/main/res/values-zh-rCN/strings.xml"
   ],
   "user_text_fallbacks": {
     "app/src/main/res/values-zh-rCN/strings.xml": [
@@ -13,7 +12,6 @@
   "highlight_paths": [],
   "source_prefixes": [
     "app/src/main/",
-    "hyperx-compose/src/main/",
     "native/"
   ],
   "path_strip_prefixes": [

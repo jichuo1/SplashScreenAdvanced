@@ -42,16 +42,24 @@ object XMLog {
     }
 
     fun e(t: Throwable, tag: String = DEFAULT_TAG) {
-        printLog(Log.ERROR, tag, Log.getStackTraceString(t), t)
+        val stack = try {
+            Log.getStackTraceString(t)
+        } catch (_: Throwable) {
+            t.stackTraceToString()
+        }
+        printLog(Log.ERROR, tag, stack, t)
     }
 
     @PublishedApi
     internal fun printLog(priority: Int, tag: String, msg: String, t: Throwable? = null) {
-        when (priority) {
-            Log.DEBUG -> Log.d(tag, msg, t)
-            Log.INFO -> Log.i(tag, msg, t)
-            Log.WARN -> Log.w(tag, msg, t)
-            Log.ERROR -> Log.e(tag, msg, t)
+        try {
+            when (priority) {
+                Log.DEBUG -> Log.d(tag, msg, t)
+                Log.INFO -> Log.i(tag, msg, t)
+                Log.WARN -> Log.w(tag, msg, t)
+                Log.ERROR -> Log.e(tag, msg, t)
+            }
+        } catch (_: Throwable) {
         }
         try {
             if (t != null) module?.log(priority, tag, msg, t)

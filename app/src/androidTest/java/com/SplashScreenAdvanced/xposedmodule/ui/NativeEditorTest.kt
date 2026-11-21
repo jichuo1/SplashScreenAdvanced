@@ -15,15 +15,14 @@ import androidx.test.platform.app.InstrumentationRegistry
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.uiautomator.UiDevice
 import com.SplashScreenAdvanced.xposedmodule.R
+import com.SplashScreenAdvanced.xposedmodule.SplashScreenAdvancedApp
 import com.SplashScreenAdvanced.xposedmodule.data.preference.Preferences
-import com.SplashScreenAdvanced.xposedmodule.repository.GlobalPreferencesRepository
 import com.SplashScreenAdvanced.xposedmodule.ui.nativeview.BasicActivity
 import com.SplashScreenAdvanced.xposedmodule.ui.nativeview.ColorPickerActivity
 import org.junit.Assert.*
 import org.junit.Before
 import org.junit.Test
 import org.junit.runner.RunWith
-import org.koin.java.KoinJavaComponent
 
 @RunWith(AndroidJUnit4::class)
 class NativeEditorTest {
@@ -32,7 +31,7 @@ class NativeEditorTest {
 
     @Test fun hueOnWhiteIsRetainedAndColorDraftSurvivesRecreation() {
         instrumentation.runOnMainSync {
-            val repo: GlobalPreferencesRepository = KoinJavaComponent.get(GlobalPreferencesRepository::class.java)
+            val repo = SplashScreenAdvancedApp.container(instrumentation.targetContext).preferencesRepository
             repo.update(Preferences.Background.OVERALL_BG_COLOR, "#FFFFFF")
             repo.update(Preferences.Background.OVERALL_BG_COLOR_NIGHT, "#FFFFFF")
         }
@@ -85,7 +84,7 @@ class NativeEditorTest {
 
     @Test fun nativeSplitLayoutUsesSeparateMasterAndDetailScrollState() {
         instrumentation.runOnMainSync {
-            val repo: GlobalPreferencesRepository = KoinJavaComponent.get(GlobalPreferencesRepository::class.java)
+            val repo = SplashScreenAdvancedApp.container(instrumentation.targetContext).preferencesRepository
             repo.update(Preferences.Module.SPLIT_VIEW, true)
         }
         ActivityScenario.launch(BasicActivity::class.java).use { scenario ->

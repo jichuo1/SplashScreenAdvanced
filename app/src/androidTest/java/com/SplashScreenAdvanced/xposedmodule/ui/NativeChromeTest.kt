@@ -6,13 +6,12 @@ import android.graphics.Rect
 import android.os.SystemClock
 import android.view.View
 import android.view.ViewGroup
-import android.widget.AbsListView
-import android.widget.BaseAdapter
 import android.widget.EditText
 import android.widget.LinearLayout
-import android.widget.ListView
 import android.widget.TextView
 import androidx.core.widget.NestedScrollView
+import androidx.recyclerview.widget.LinearLayoutManager
+import androidx.recyclerview.widget.RecyclerView
 import androidx.test.core.app.ActivityScenario
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
@@ -132,7 +131,7 @@ class NativeChromeTest {
             assertTrue(LumenEngine.selectMaterial(instrumentation.targetContext, SkinId.LIQUID, true))
         }
         ActivityScenario.launch(BackgroundExceptActivity::class.java).use { scenario ->
-            awaitApplicationList(scenario) { it.count > 0 }
+            awaitApplicationList(scenario) { (it.adapter?.itemCount ?: 0) > 0 }
             SystemClock.sleep(650)
             val bounds = Rect()
             val searchPosition = IntArray(2)
@@ -140,9 +139,9 @@ class NativeChromeTest {
             var count = 0
             scenario.onActivity {
                 assertTrue(it.lumen.isLiquidEffective)
-                val list = it.findViewById<ListView>(R.id.native_list)
+                val list = it.findViewById<RecyclerView>(R.id.native_list)
                 list.getGlobalVisibleRect(bounds)
-                count = list.count
+                count = list.adapter?.itemCount ?: 0
                 it.findViewById<View>(R.id.native_search).getLocationOnScreen(searchPosition)
                 it.findViewById<View>(R.id.native_save).getLocationOnScreen(savePosition)
             }
@@ -151,7 +150,8 @@ class NativeChromeTest {
             repeat(3) { device.swipe(bounds.centerX(), bounds.bottom - 40, bounds.centerX(), bounds.top + 40, 12) }
             SystemClock.sleep(400)
             scenario.onActivity {
-                assertTrue(it.findViewById<ListView>(R.id.native_list).firstVisiblePosition > 0)
+                val lm = it.findViewById<RecyclerView>(R.id.native_list).layoutManager as LinearLayoutManager
+                assertTrue(lm.findFirstVisibleItemPosition() > 0)
                 val after = IntArray(2)
                 it.findViewById<View>(R.id.native_search).getLocationOnScreen(after)
                 assertArrayEquals(searchPosition, after)
@@ -161,18 +161,18 @@ class NativeChromeTest {
             capture("application-list-liquid-scrolled.png")
             val search = device.findObject(UiSelector().resourceId("${instrumentation.targetContext.packageName}:id/native_search"))
             search.setText("no.such.package.scroll.regression")
-            awaitApplicationList(scenario) { it.count == 0 }
+            awaitApplicationList(scenario) { (it.adapter?.itemCount ?: 0) == 0 }
             search.setText("android")
-            awaitApplicationList(scenario) { it.count > 0 }
+            awaitApplicationList(scenario) { (it.adapter?.itemCount ?: 0) > 0 }
             scenario.onActivity { assertEquals("android", it.findViewById<EditText>(R.id.native_search).text.toString()) }
             search.clearTextField()
-            awaitApplicationList(scenario) { it.count == count }
+            awaitApplicationList(scenario) { (it.adapter?.itemCount ?: 0) == count }
             device.findObject(UiSelector().resourceId("${instrumentation.targetContext.packageName}:id/native_save")).click()
             scenario.onActivity { assertFalse(it.pageUi.hasUnsavedChanges) }
         }
     }
 
-    private fun awaitApplicationList(scenario: ActivityScenario<BackgroundExceptActivity>, ready: (ListView) -> Boolean) {
+    private fun awaitApplicationList(scenario: ActivityScenario<BackgroundExceptActivity>, ready: (RecyclerView) -> Boolean) {
         val deadline = SystemClock.uptimeMillis() + 6000
         var loaded = false
         while (!loaded && SystemClock.uptimeMillis() < deadline) {
@@ -187,12 +187,12 @@ class NativeChromeTest {
             assertTrue(LumenEngine.selectMaterial(instrumentation.targetContext, skin, true))
         }
         ActivityScenario.launch(BackgroundExceptActivity::class.java).use { scenario ->
-            awaitApplicationList(scenario) { it.count > 0 }
+            awaitApplicationList(scenario) { (it.adapter?.itemCount ?: 0) > 0 }
             SystemClock.sleep(650)
             val controls = listOf(R.id.native_search, R.id.native_save)
             val positions = controls.associateWith { IntArray(2) }
             val samples = mutableListOf<Pair<Int, Int>>()
-            lateinit var list: ListView
+            lateinit var list: RecyclerView
             scenario.onActivity { activity ->
                 list = activity.findViewById(R.id.native_list)
                 controls.forEach { id ->
@@ -201,15 +201,16 @@ class NativeChromeTest {
                     val position = positions.getValue(id)
                     samples += position[0] + control.width / 2 to position[1] + control.height / 2
                 }
-                list.adapter = object : BaseAdapter() {
-                    override fun getCount() = 40
-                    override fun getItem(position: Int) = position
-                    override fun getItemId(position: Int) = position.toLong()
-                    override fun getView(position: Int, convertView: View?, parent: ViewGroup) =
-                        convertView ?: View(activity).apply {
-                            setBackgroundColor(Color.MAGENTA)
-                            layoutParams = AbsListView.LayoutParams(-1, activity.dp(240))
-                        }
+                list.adapter = object : RecyclerView.Adapter<RecyclerView.ViewHolder>() {
+                    override fun getItemCount() = 40
+                    override fun onCreateViewHolder(parent: ViewGroup, viewType: Int) =
+                        object : RecyclerView.ViewHolder(
+                            View(activity).apply {
+                                setBackgroundColor(Color.MAGENTA)
+                                layoutParams = RecyclerView.LayoutParams(-1, activity.dp(240))
+                            }
+                        ) {}
+                    override fun onBindViewHolder(holder: RecyclerView.ViewHolder, position: Int) = Unit
                 }
                 // Elastic drags temporarily disable ancestor clipping until their rebound finishes.
                 var ancestor: View? = list
@@ -221,7 +222,9 @@ class NativeChromeTest {
             }
             instrumentation.waitForIdleSync()
             listOf(8, 16, 5).forEach { position ->
-                scenario.onActivity { list.setSelectionFromTop(position, -it.dp(200)) }
+                scenario.onActivity {
+                    (list.layoutManager as LinearLayoutManager).scrollToPositionWithOffset(position, -it.dp(200))
+                }
                 instrumentation.waitForIdleSync()
                 SystemClock.sleep(200)
                 val image = checkNotNull(instrumentation.uiAutomation.takeScreenshot())
@@ -232,10 +235,12 @@ class NativeChromeTest {
                             Color.red(sample) > 245 && Color.green(sample) < 10 && Color.blue(sample) > 245)
                     }
                     scenario.onActivity {
-                        assertEquals(position, list.firstVisiblePosition)
+                        val lm = list.layoutManager as LinearLayoutManager
+                        assertEquals(position, lm.findFirstVisibleItemPosition())
                         val location = IntArray(2)
                         list.getLocationOnScreen(location)
-                        assertTrue("First row must straddle the list's top edge", list.getChildAt(0).top < 0)
+                        val firstChild = checkNotNull(lm.findViewByPosition(position))
+                        assertTrue("First row must straddle the list's top edge", firstChild.top < 0)
                         assertEquals("The visible part of the row must still render", Color.MAGENTA,
                             image.getPixel(location[0] + list.width / 2, location[1] + it.dp(16)))
                         controls.forEach { id ->

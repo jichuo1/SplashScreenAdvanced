@@ -49,6 +49,7 @@ class NativePageUi(val activity: NativeSettingsActivity, val restored: Bundle?) 
     var backButton: View? = null
     private val bindings = mutableListOf<() -> Unit>()
     private val stateWriters = mutableListOf<(Bundle) -> Unit>()
+    private val disposables = mutableListOf<() -> Unit>()
     private val gatedWork = TabGatedWork()
 
     /** The dock tab on screen; null when this page stands alone (a routed page). */
@@ -248,6 +249,13 @@ class NativePageUi(val activity: NativeSettingsActivity, val restored: Bundle?) 
     fun bind(update: () -> Unit) { bindings += update; update() }
     fun refresh() { if (!released) bindings.forEach { it() } }
     fun addStateWriter(write: (Bundle) -> Unit) { stateWriters += write }
+    fun onDispose(action: () -> Unit) {
+        if (released) {
+            runCatching { action() }
+        } else {
+            disposables += action
+        }
+    }
     fun saveState(): Bundle = Bundle().also { result -> stateWriters.forEach { it(result) } }
     fun stageChanges(hasChanges: () -> Boolean, discardChanges: () -> Unit, onReload: () -> Unit = discardChanges) {
         dirty = hasChanges; discard = discardChanges; reloadDraft = onReload
@@ -255,6 +263,8 @@ class NativePageUi(val activity: NativeSettingsActivity, val restored: Bundle?) 
     fun onPreferencesReloaded() { if (!hasUnsavedChanges) reloadDraft(); refresh() }
     fun dispose() {
         released = true
+        disposables.asReversed().forEach { runCatching { it() } }
+        disposables.clear()
         pageScrolls.forEach { it.onScrollPositionChanged = null }
         pageScrolls.clear()
         bindings.clear(); stateWriters.clear(); gatedWork.clear()

@@ -7,8 +7,8 @@ import java.util.concurrent.ConcurrentHashMap
 /**
  * 进程级反射缓存
  *
- * 宿主类/成员在进程内稳定, 解析一次后复用 [Field]/[Method], 省去每次重复扫描与 resolver 分配
- * 按 (运行时类, 成员名[, 参数个数]) 缓存, 沿父类查找, 异常返回 null
+ * 宿主类/成员在进程内稳定, 解析一次后复用 [Field]/[Method], 省去每次重复扫描与 resolver 分配。
+ * 按 (运行时类, 成员名[, 参数个数]) 缓存并带负缓存；热重载时由 [clear] 清空。
  */
 object ReflectCache {
     private data class FieldKey(val clazz: Class<*>, val name: String)
@@ -16,13 +16,15 @@ object ReflectCache {
 
     private val fieldCache = ConcurrentHashMap<FieldKey, Field>()
     private val methodCache = ConcurrentHashMap<MethodKey, Method>()
-
-    // 负缓存: 记录"查过且确实不存在"的成员。
-    // 宿主成员在进程内是否存在同样是恒定的, 不缓存 miss 的话每次调用都要沿整条继承链重新查一遍——
-    // 字段路径上每层还要构造并捕获一个 NoSuchFieldException (fillInStackTrace 是这里最贵的部分),
-    // 而这些调用就落在应用启动的关键路径上 (如 targetActivityInfo 在部分 ROM 上本就不存在)
     private val fieldMisses = ConcurrentHashMap.newKeySet<FieldKey>()
     private val methodMisses = ConcurrentHashMap.newKeySet<MethodKey>()
+
+    fun clear() {
+        fieldCache.clear()
+        methodCache.clear()
+        fieldMisses.clear()
+        methodMisses.clear()
+    }
 
     /** 解析 [clazz] (含父类) 中名为 [name] 的字段并缓存; 找不到返回 null */
     private fun resolveField(clazz: Class<*>, name: String): Field? {

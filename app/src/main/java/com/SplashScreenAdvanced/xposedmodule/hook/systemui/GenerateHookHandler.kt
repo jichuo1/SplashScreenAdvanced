@@ -85,21 +85,17 @@ object GenerateHookHandler : BaseHookHandler() {
             if (firstContentViewLogged.compareAndSet(false, true)) {
                 XMLog.i { "****** makeSplashScreenContentView(): first invocation" }
             }
-            // args[1] 已知形态: 直接 ActivityInfo / 包装类的 targetActivityInfo 字段 /
-            // 包装类 taskInfo 字段里的 topActivityInfo。字段被 ROM 改名时用类型扫描兜底;
-            // 全失败也不能 NPE —— 否则 currentPackageName 永远空着, 整条图标链静默失效
-            var activityInfo: ActivityInfo? = args.getOrNull(1) as? ActivityInfo
+            var activityInfo: ActivityInfo? = argOrNull(1) as? ActivityInfo
             if (activityInfo == null) {
-                val arg = args.getOrNull(1)
+                val arg = argOrNull(1)
                 if (arg != null) {
                     activityInfo = ReflectCache.getField<ActivityInfo>(arg, "targetActivityInfo")
                         ?: ReflectCache.getField<Any>(arg, "taskInfo")
                             ?.let { ReflectCache.getField<ActivityInfo>(it, "topActivityInfo") }
                         ?: extractActivityInfo(arg)
                 }
-                // 最后兜底: 实参表其它位置的 ActivityInfo
                 if (activityInfo == null) {
-                    activityInfo = args.firstNotNullOfOrNull { it as? ActivityInfo }
+                    activityInfo = (0 until argCount).firstNotNullOfOrNull { argOrNull(it) as? ActivityInfo }
                 }
             }
             if (activityInfo == null) {
@@ -113,10 +109,10 @@ object GenerateHookHandler : BaseHookHandler() {
                 SplashOutcomeLog.note(
                     activityInfo.packageName,
                     "out of custom scope (${if (prefs.get(Preferences.Scope.IS_CUSTOM_SCOPE_EXCEPTION_MODE)) "excluded" else "not selected"}), " +
-                            "icon / round corner / background left to the system"
+                        "icon / round corner / background left to the system"
                 )
             }
-            tasks.put(taskId(args, creation = true), StartingTask(
+            tasks.put(taskId(this, creation = true), StartingTask(
                 activityInfo.packageName,
                 if (session.except) 0L else minimumDuration(activityInfo.packageName),
             ))
@@ -133,8 +129,7 @@ object GenerateHookHandler : BaseHookHandler() {
             val forceEnableSplashScreen = prefs.get(Preferences.Display.FORCE_ENABLE_SPLASH_SCREEN)
             if (forceEnableSplashScreen) {
                 if (!exceptCurrentApp) {
-                    // indexOfFirst 可能返回 -1 (签名被 ROM 改为无 int 参), args(-1) 会抛数组越界
-                    val intArgIndex = args.indexOfFirst { it is Int }
+                    val intArgIndex = (0 until argCount).firstOrNull { argOrNull(it) is Int } ?: -1
                     if (intArgIndex >= 0) {
                         args(intArgIndex).set(StartingWindowInfo.STARTING_WINDOW_TYPE_SPLASH_SCREEN)
                         printLog { "makeSplashScreenContentView(): forceEnableSplashScreen, set mSuggestType to STARTING_WINDOW_TYPE_SPLASH_SCREEN(1)" }
@@ -142,7 +137,7 @@ object GenerateHookHandler : BaseHookHandler() {
                         warnedNoSuggestArg = true
                         XMLog.w {
                             "makeSplashScreenContentView(): forceEnable but no Int arg; args=" +
-                                    args.joinToString { it?.javaClass?.simpleName ?: "null" }
+                                args.joinToString { it?.javaClass?.simpleName ?: "null" }
                         }
                     }
                 }
@@ -218,11 +213,11 @@ object GenerateHookHandler : BaseHookHandler() {
         SystemUIHooker.Members.removeStartingWindow.addReplaceHook({ true }) {
             if (!removals.enterCall()) return@addReplaceHook callOriginal()
             try {
-                val task = tasks.take(taskId(args, creation = false))
+                val task = tasks.take(taskId(this, creation = false))
                 if (task == null || task.durationMs <= 0L) return@addReplaceHook callOriginal()
                 // 日志放在接管原方法之前；接管成功后只返回，避免异常兜底重复调用。
                 printLog { "removeStartingWindow(): remove ${task.packageName} after ${task.durationMs} ms" }
-                if (delayCallOriginal(task.durationMs, instance, args)) null else callOriginal()
+                if (delayCallOriginal(task.durationMs, instance, Array(argCount) { argOrNull(it) })) null else callOriginal()
             } finally {
                 removals.exitCall()
             }
@@ -236,12 +231,14 @@ object GenerateHookHandler : BaseHookHandler() {
         return duration.coerceAtLeast(0L)
     }
 
-    private fun taskId(args: Array<Any?>, creation: Boolean): Int? = args.firstNotNullOfOrNull { arg ->
-        if (arg == null || arg is ActivityInfo || arg is Int) null else {
-            val info = if (creation) ReflectCache.getField<Any>(arg, "taskInfo") else arg
-            info?.let { ReflectCache.getField<Int>(it, "taskId") }?.takeIf { it >= 0 }
+    private fun taskId(param: com.SplashScreenAdvanced.xposedmodule.hook.base.HookParam, creation: Boolean): Int? =
+        (0 until param.argCount).firstNotNullOfOrNull { idx ->
+            val arg = param.argOrNull(idx)
+            if (arg == null || arg is ActivityInfo || arg is Int) null else {
+                val info = if (creation) ReflectCache.getField<Any>(arg, "taskInfo") else arg
+                info?.let { ReflectCache.getField<Int>(it, "taskId") }?.takeIf { it >= 0 }
+            }
         }
-    }
 
     /**
      * 在包装对象中按类型扫描第一个 [ActivityInfo] 字段 (含父类)

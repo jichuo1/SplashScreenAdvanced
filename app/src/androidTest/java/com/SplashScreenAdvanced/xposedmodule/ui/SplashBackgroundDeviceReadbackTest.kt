@@ -4,22 +4,22 @@ import android.os.SystemClock
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import com.SplashScreenAdvanced.xposedmodule.BuildConfig
+import com.SplashScreenAdvanced.xposedmodule.SplashScreenAdvancedApp
 import com.SplashScreenAdvanced.xposedmodule.data.preference.Preferences
-import com.SplashScreenAdvanced.xposedmodule.manager.XposedServiceManager
 import java.io.File
 import org.json.JSONArray
 import org.json.JSONObject
 import org.junit.Assume.assumeTrue
 import org.junit.Test
 import org.junit.runner.RunWith
-import org.koin.java.KoinJavaComponent
 
 /** Opt-in readback only: never launches pages, resets settings or restarts a hooked process. */
 @RunWith(AndroidJUnit4::class)
 class SplashBackgroundDeviceReadbackTest {
     @Test fun readBackgroundSettingsAndLoadedHookTargets() {
         assumeTrue(InstrumentationRegistry.getArguments().getString("readDeviceSettings") == "true")
-        val manager: XposedServiceManager = KoinJavaComponent.get(XposedServiceManager::class.java)
+        val manager = SplashScreenAdvancedApp.container(InstrumentationRegistry.getInstrumentation().targetContext)
+            .serviceManager
         val deadline = SystemClock.uptimeMillis() + 6000
         while (manager.currentService == null && SystemClock.uptimeMillis() < deadline) SystemClock.sleep(50)
         val service = manager.currentService

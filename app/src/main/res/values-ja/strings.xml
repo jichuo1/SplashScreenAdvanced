@@ -38,10 +38,8 @@
     <string name="enable_log_tips">ログは 24 時間後に自動的に無効になります</string>
     <string name="hide_icon">ランチャーアイコンを非表示</string>
     <string name="blur">ぼかし効果</string>
-    <string name="blur_miuix_only">ぼかし効果は MIUI スタイルでのみ利用可能です。Material You はトーンカラーのサーフェスを使用します</string>
     <string name="ui_style">UI スタイル</string>
     <string name="ui_style_tips">MIUI スタイルは超楕円形、押下時スケーリング、上部ぼかしを維持します。Material You は壁紙の色に合わせ、角丸、リップル、システムのオーバースクロール効果を使用します。</string>
-    <string name="ui_style_miuix">MIUI</string>
     <string name="ui_style_material_you">Material You</string>
     <string name="app_language">言語</string>
     <string name="language_follow_system">システムに従う</string>

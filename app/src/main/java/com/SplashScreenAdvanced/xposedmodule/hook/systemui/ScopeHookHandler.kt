@@ -62,10 +62,15 @@ object ScopeHookHandler : BaseHookHandler() {
             SystemUIHooker.Members.startingWindowViewBuilderConstructor.addAfterHook {
                 val mSplashscreenContentDrawer =
                     instance?.let { ReflectCache.getField<Any>(it, "this$0") }
+                        ?: (0 until argCount).firstNotNullOfOrNull { idx ->
+                            argOrNull(idx)?.takeIf { candidate ->
+                                candidate !is Context && candidate.javaClass.name.contains("ContentDrawer")
+                            }
+                        }
                 val mTmpAttrs = mSplashscreenContentDrawer
                     ?.let { ReflectCache.getField<Any>(it, "mTmpAttrs") }
                 // firstOrNull: 参数里没有 Context 时 first 会抛 NoSuchElementException
-                val context = args.firstOrNull { it is Context }
+                val context = (0 until argCount).firstNotNullOfOrNull { argOrNull(it) as? Context }
 
                 if (mSplashscreenContentDrawer == null || mTmpAttrs == null || context == null) {
                     printLog { "StartingWindowViewBuilder(): missing this\$0 / mTmpAttrs / Context, skip reset" }

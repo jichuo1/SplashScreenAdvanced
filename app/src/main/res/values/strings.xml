@@ -38,10 +38,8 @@
     <string name="enable_log_tips">Logging is automatically disabled after 24 hours</string>
     <string name="hide_icon">Hide launcher icon</string>
     <string name="blur">Blur effect</string>
-    <string name="blur_miuix_only">Blur effect is only available in MIUI style; Material You uses tonal surfaces</string>
     <string name="ui_style">UI style</string>
     <string name="ui_style_tips">MIUI style keeps hyper-elliptical shapes, press scaling and top blur; Material You follows wallpaper colors with rounded corners, ripples and system overscroll.</string>
-    <string name="ui_style_miuix">MIUI</string>
     <string name="ui_style_material_you">Material You</string>
     <string name="app_language">Language</string>
     <string name="language_follow_system">Follow system</string>

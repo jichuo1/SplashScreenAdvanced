@@ -1,21 +1,17 @@
 [versions]
-agp = "9.4.1"
+agp = "9.5.1"
 kotlin = "2.4.21"
 
 libxposed-api = "102.0.0"
 libxposed-service = "102.0.0"
-meguviz-ref = "1.0.0"
-meguviz-ui = "1.0.0"
-meguviz-android = "1.1.0"
-meguviz-drawable = "1.0.0"
-koin = "4.2.2"
+meguviz-bom = "1.2.0"
+meguviz-memory = "1.2.2"
+lumen = "1.6.2"
+recyclerview = "1.4.0"
 palette = "1.0.0"
 kotlinx-coroutines = "1.11.0"
 kotlinx-serialization = "1.11.0"
-betterandroid = "1.1.6"
-dexkit = "2.3.0"
 profileinstaller = "1.4.1"
-lumen = "1.6.1"
 benchmark = "1.5.0"
 junit = "4.13.2"
 androidx-junit = "1.3.0"
@@ -26,21 +22,55 @@ uiautomator = "2.4.0"
 [libraries]
 libxposed-api = { module = "io.github.libxposed:api", version.ref = "libxposed-api" }
 libxposed-service = { module = "io.github.libxposed:service", version.ref = "libxposed-service" }
-meguviz-ref-core = { module = "io.github.jichuo1.meguviz:meguviz-ref-core", version.ref = "meguviz-ref" }
-meguviz-ui-core = { module = "io.github.jichuo1.meguviz:meguviz-ui-core", version.ref = "meguviz-ui" }
-meguviz-android-runtime = { module = "io.github.jichuo1.meguviz:meguviz-android-runtime", version.ref = "meguviz-android" }
-meguviz-android-window = { module = "io.github.jichuo1.meguviz:meguviz-android-window", version.ref = "meguviz-android" }
-meguviz-drawable-core = { module = "io.github.jichuo1.meguviz:meguviz-drawable-core", version.ref = "meguviz-drawable" }
-meguviz-drawable-android = { module = "io.github.jichuo1.meguviz:meguviz-drawable-android", version.ref = "meguviz-drawable" }
-koin-android = { module = "io.insert-koin:koin-android", version.ref = "koin" }
+
+meguviz-bom = { module = "io.github.jichuo1.meguviz:meguviz-bom", version.ref = "meguviz-bom" }
+
+meguviz-android-runtime = { module = "io.github.jichuo1.meguviz:meguviz-android-runtime" }
+meguviz-android-window = { module = "io.github.jichuo1.meguviz:meguviz-android-window" }
+meguviz-android-lifecycle = { module = "io.github.jichuo1.meguviz:meguviz-android-lifecycle" }
+meguviz-android-resources-loader = { module = "io.github.jichuo1.meguviz:meguviz-android-resources-loader" }
+
+meguviz-ref-core = { module = "io.github.jichuo1.meguviz:meguviz-ref-core" }
+meguviz-ref-android = { module = "io.github.jichuo1.meguviz:meguviz-ref-android" }
+meguviz-ref-diagnostics = { module = "io.github.jichuo1.meguviz:meguviz-ref-diagnostics" }
+
+dexmeguviz-android = { module = "io.github.jichuo1.dexmeguviz:dexmeguviz-android" }
+
+meguviz-hook-api = { module = "io.github.jichuo1.meguviz.hook:hook-api" }
+meguviz-hook-core = { module = "io.github.jichuo1.meguviz.hook:hook-core" }
+meguviz-hook-dsl = { module = "io.github.jichuo1.meguviz.hook:hook-dsl" }
+meguviz-hook-ref-bridge = { module = "io.github.jichuo1.meguviz.hook:hook-ref-bridge" }
+meguviz-hook-dex-bridge = { module = "io.github.jichuo1.meguviz.hook:hook-dex-bridge" }
+meguviz-hook-backend101 = { module = "io.github.jichuo1.meguviz.hook:backend-libxposed-101" }
+meguviz-hook-backend102 = { module = "io.github.jichuo1.meguviz.hook:backend-libxposed-102" }
+meguviz-hook-testing = { module = "io.github.jichuo1.meguviz.hook:hook-testing" }
+
+meguviz-ui-core = { module = "io.github.jichuo1.meguviz:meguviz-ui-core" }
+meguviz-ui-widgets = { module = "io.github.jichuo1.meguviz:meguviz-ui-widgets" }
+meguviz-ui-plan = { module = "io.github.jichuo1.meguviz:meguviz-ui-plan" }
+meguviz-ui-text = { module = "io.github.jichuo1.meguviz:meguviz-ui-text" }
+meguviz-ui-recycler = { module = "io.github.jichuo1.meguviz:meguviz-ui-recycler" }
+meguviz-ui-layouts = { module = "io.github.jichuo1.meguviz:meguviz-ui-layouts" }
+meguviz-ui-prewarm = { module = "io.github.jichuo1.meguviz:meguviz-ui-prewarm" }
+meguviz-ui-frame-shared = { module = "io.github.jichuo1.meguviz:meguviz-ui-frame-shared" }
+meguviz-ui-ref-bridge = { module = "io.github.jichuo1.meguviz:meguviz-ui-ref-bridge" }
+meguviz-ui-android-bridge = { module = "io.github.jichuo1.meguviz:meguviz-ui-android-bridge" }
+
+meguviz-drawable-core = { module = "io.github.jichuo1.meguviz:meguviz-drawable-core" }
+meguviz-drawable-android = { module = "io.github.jichuo1.meguviz:meguviz-drawable-android" }
+meguviz-drawable-meguviz-android = { module = "io.github.jichuo1.meguviz:meguviz-drawable-meguviz-android" }
+meguviz-drawable-meguviz-ui = { module = "io.github.jichuo1.meguviz:meguviz-drawable-meguviz-ui" }
+
+mgmem-android = { module = "io.github.jichuo1.meguviz:mgmem-android", version.ref = "meguviz-memory" }
+
+lumen-engine = { module = "io.github.jichuo1:lumen-engine", version.ref = "lumen" }
+lumen-motion = { module = "io.github.jichuo1:lumen-motion", version.ref = "lumen" }
+
+androidx-recyclerview = { module = "androidx.recyclerview:recyclerview", version.ref = "recyclerview" }
 androidx-palette-ktx = { module = "androidx.palette:palette-ktx", version.ref = "palette" }
 kotlinx-coroutines-android = { module = "org.jetbrains.kotlinx:kotlinx-coroutines-android", version.ref = "kotlinx-coroutines" }
 kotlinx-serialization-json = { module = "org.jetbrains.kotlinx:kotlinx-serialization-json", version.ref = "kotlinx-serialization" }
-betterandroid-system-extension = { module = "com.highcapable.betterandroid:system-extension", version.ref = "betterandroid" }
-dexkit = { module = "org.luckypray:dexkit", version.ref = "dexkit" }
 androidx-profileinstaller = { module = "androidx.profileinstaller:profileinstaller", version.ref = "profileinstaller" }
-lumen-engine = { module = "com.github.jichuo1.LumenCoacervationEngine:lumen-engine", version.ref = "lumen" }
-lumen-motion = { module = "com.github.jichuo1.LumenCoacervationEngine:lumen-motion", version.ref = "lumen" }
 androidx-benchmark-macro-junit4 = { module = "androidx.benchmark:benchmark-macro-junit4", version.ref = "benchmark" }
 junit = { module = "junit:junit", version.ref = "junit" }
 androidx-junit = { module = "androidx.test.ext:junit", version.ref = "androidx-junit" }

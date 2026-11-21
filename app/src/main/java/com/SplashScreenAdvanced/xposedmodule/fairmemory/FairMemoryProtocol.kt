@@ -1,5 +1,7 @@
 package com.SplashScreenAdvanced.xposedmodule.fairmemory
 
+import android.os.IBinder
+
 /**
  * 小米 / 金标联盟「公平运行内存」广播协议。
  *
@@ -33,7 +35,14 @@ object FairMemoryProtocol {
     const val RESULT_OK = 0
     const val RESULT_FAILED = 1
 
-    const val TRANSACTION_EXCEPTION_REPLY = android.os.IBinder.FIRST_CALL_TRANSACTION
+    /** 系统硬超时（3s），本地工作预算严格收口在 1.5s 内确保按时回执 */
+    const val SYSTEM_DEADLINE_MS = 3_000L
+    const val WORK_BUDGET_MS = 1_500L
+
+    /** 仅 Debug 包允许的本地探针标记 */
+    const val DEBUG_PROBE_EXTRA = "ssa_debug_probe"
+
+    const val TRANSACTION_EXCEPTION_REPLY = IBinder.FIRST_CALL_TRANSACTION
 
     enum class Kind {
         Trim,

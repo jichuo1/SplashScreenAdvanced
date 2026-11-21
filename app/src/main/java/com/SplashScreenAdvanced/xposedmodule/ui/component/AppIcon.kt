@@ -1,35 +1,106 @@
 package com.SplashScreenAdvanced.xposedmodule.ui.component
 
 import android.graphics.Bitmap
-import android.util.LruCache
+import android.os.Handler
+import android.os.Looper
 import android.widget.ImageView
 import androidx.core.graphics.drawable.toBitmap
+import com.SplashScreenAdvanced.xposedmodule.R
 import com.SplashScreenAdvanced.xposedmodule.ui.nativeview.NativeSettingsActivity
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.Job
-import kotlinx.coroutines.launch
-import kotlinx.coroutines.withContext
+import io.github.jichuo1.meguviz.drawable.cache.FlightCache
+import java.util.concurrent.CancellationException
+import java.util.concurrent.Executors
 
-private val iconCache = object : LruCache<String, Bitmap>(4 * 1024 * 1024) {
-    override fun sizeOf(key: String, value: Bitmap): Int = value.allocationByteCount
+private const val MAX_ICON_CACHE_ENTRIES = 256
+private const val MAX_ICON_CACHE_BYTES = 4L * 1024L * 1024L
+private const val MAX_ICON_FLIGHTS = 12
+private const val RETRY_CAPACITY_DELAY_MS = 120L
+
+private val cacheLock = Any()
+private val mainHandler = Handler(Looper.getMainLooper())
+private val ownerPoster = FlightCache.OwnerPoster { task -> mainHandler.post(task) }
+private val iconExecutor = Executors.newFixedThreadPool(2) { runnable ->
+    Thread(runnable, "ssa-app-icon").apply { isDaemon = true }
 }
 
-/** Only visible ListView rows load icons; stale recycled rows never receive a previous result. */
-fun NativeSettingsActivity.bindAppIcon(view: ImageView, packageName: String) {
-    (view.getTag(com.SplashScreenAdvanced.xposedmodule.R.id.native_icon_job) as? Job)?.cancel()
-    val size = dp(40).coerceIn(1, 192)
-    val key = packageName + ":" + size
+private fun newIconCache(): FlightCache<String, Bitmap> =
+    FlightCache.builder<String, Bitmap>(iconExecutor, ownerPoster)
+        .maxEntries(MAX_ICON_CACHE_ENTRIES)
+        .maxWeight(MAX_ICON_CACHE_BYTES)
+        .maxFlights(MAX_ICON_FLIGHTS)
+        .weigher { bitmap -> bitmap.allocationByteCount.toLong().coerceAtLeast(1L) }
+        .abandonRunning(true)
+        .build()
+
+@Volatile
+private var iconCache: FlightCache<String, Bitmap> = newIconCache()
+
+/** Only visible RecyclerView rows load icons; stale recycled rows never receive a previous result. */
+fun NativeSettingsActivity.bindAppIcon(
+    view: ImageView,
+    packageName: String,
+    isCurrentBinding: () -> Boolean = { true },
+    allowCapacityRetry: Boolean = true,
+) {
+    cancelPendingIconTicket(view)
+    val size = dp(42).coerceIn(1, 192)
+    val key = "$packageName:$size"
     view.tag = key
-    view.setImageDrawable(null)
-    iconCache.get(key)?.let { view.setImageBitmap(it); return }
-    val request = uiScope.launch {
-        val bitmap = withContext(Dispatchers.IO) {
-            runCatching { packageManager.getApplicationIcon(packageName).toBitmap(size, size) }.getOrNull()
-        } ?: return@launch
-        iconCache.put(key, bitmap)
-        if (!isDestroyed && view.tag == key) view.setImageBitmap(bitmap)
+    val currentCache = iconCache
+    currentCache.peek(key)?.let { cached ->
+        view.setImageBitmap(cached)
+        return
     }
-    view.setTag(com.SplashScreenAdvanced.xposedmodule.R.id.native_icon_job, request)
+    view.setImageDrawable(null)
+    val pm = applicationContext.packageManager
+    val ticket = currentCache.request(
+        key,
+        { _, cancellation ->
+            if (cancellation.isCancelled) throw CancellationException("icon load cancelled")
+            pm.getApplicationIcon(packageName).toBitmap(size, size)
+        },
+        object : FlightCache.Subscriber<Bitmap> {
+            override fun isCurrent(): Boolean =
+                !isDestroyed && !isFinishing && view.tag == key && isCurrentBinding()
+
+            override fun onReady(value: Bitmap) {
+                view.setTag(R.id.native_icon_job, null)
+                if (!isDestroyed && !isFinishing && view.tag == key && isCurrentBinding()) {
+                    view.setImageBitmap(value)
+                }
+            }
+
+            override fun onFailed(failure: Throwable) {
+                view.setTag(R.id.native_icon_job, null)
+            }
+        },
+    )
+    when (ticket.status()) {
+        FlightCache.Status.READY -> ticket.value()?.let(view::setImageBitmap)
+        FlightCache.Status.JOINED, FlightCache.Status.STARTED ->
+            view.setTag(R.id.native_icon_job, ticket)
+        FlightCache.Status.REJECTED_CAPACITY -> if (allowCapacityRetry) {
+            mainHandler.postDelayed({
+                if (!isDestroyed && !isFinishing && view.tag == key && isCurrentBinding()) {
+                    bindAppIcon(view, packageName, isCurrentBinding, allowCapacityRetry = false)
+                }
+            }, RETRY_CAPACITY_DELAY_MS)
+        }
+        FlightCache.Status.REJECTED_CLOSED -> Unit
+    }
 }
 
-internal fun clearAppIconCache() { iconCache.evictAll() }
+internal fun cancelPendingIconTicket(view: ImageView) {
+    (view.getTag(R.id.native_icon_job) as? FlightCache.Ticket<*>)?.cancel()
+    view.setTag(R.id.native_icon_job, null)
+}
+
+internal fun clearAppIconCache() {
+    val fresh = newIconCache()
+    val previous: FlightCache<String, Bitmap>
+    synchronized(cacheLock) {
+        previous = iconCache
+        iconCache = fresh
+    }
+    previous.close()
+}

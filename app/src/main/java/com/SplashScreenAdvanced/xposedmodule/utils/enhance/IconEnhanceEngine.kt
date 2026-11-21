@@ -1,5 +1,6 @@
 package com.SplashScreenAdvanced.xposedmodule.utils.enhance
 
+import android.content.res.Resources
 import android.graphics.Bitmap
 import android.graphics.drawable.AdaptiveIconDrawable
 import android.graphics.drawable.AnimatedVectorDrawable
@@ -79,10 +80,16 @@ internal object IconEnhanceEngine {
      * @param src        待处理的图标 Drawable（宿主传入的原始对象, 不会被修改）
      * @param targetSize 最终绘制尺寸（宿主算好的 `iconSize`）
      * @param cacheKey   调用方提供的稳定标识（建议 `包名|组件`）
+     * @param resources  宿主 Resources，用于构造带密度缩放信息的 [BitmapDrawable]
      * @return 增强后的 Drawable; **`null` 表示"本次不处理"**, 调用方应保留原 Drawable 并
      *         只做地基修复
      */
-    fun enhance(src: Drawable, targetSize: Int, cacheKey: String): Drawable? {
+    fun enhance(
+        src: Drawable,
+        targetSize: Int,
+        cacheKey: String,
+        resources: Resources? = null,
+    ): Drawable? {
         if (targetSize <= 0) return null
         val lv = level
         if (lv <= 0) return null
@@ -90,8 +97,9 @@ internal object IconEnhanceEngine {
         // 矢量源交给地基修复即可做到无损, 重采样没有增益
         if (isVectorLike(src)) return null
 
+        val res = resources ?: Resources.getSystem()
         val key = "$cacheKey|$targetSize|$lv"
-        synchronized(cache) { cache[key] }?.let { return BitmapDrawable(it) }
+        synchronized(cache) { cache[key] }?.let { return BitmapDrawable(res, it) }
 
         val input = src.copyForRendering() ?: return null
         val bitmap = runCatching { render(input, targetSize, lv) }
@@ -100,7 +108,7 @@ internal object IconEnhanceEngine {
             ?: return null
 
         synchronized(cache) { cache[key] = bitmap }
-        return BitmapDrawable(bitmap)
+        return BitmapDrawable(res, bitmap)
     }
 
     /** 档位变化或应用更新后清空缓存 */
@@ -115,9 +123,13 @@ internal object IconEnhanceEngine {
      *
      * @return 增强后的位图; `null` 表示失败, 调用方直接跳过该应用即可
      */
-    fun enhanceOffline(drawable: Drawable, targetSize: Int): Bitmap? = runCatching {
+    fun enhanceOffline(
+        drawable: Drawable,
+        targetSize: Int,
+        scratch: Resampler.Scratch? = null,
+    ): Bitmap? = runCatching {
         if (targetSize <= 0) return@runCatching null
-        render(drawable, targetSize, OFFLINE_LEVEL, budgeted = false)
+        render(drawable, targetSize, OFFLINE_LEVEL, budgeted = false, scratch = scratch)
     }.getOrNull()
 
     /** 离线固定使用最高档强度 */
@@ -134,7 +146,13 @@ internal object IconEnhanceEngine {
 
     // ---------------------------------------------------------------- 内部实现
 
-    private fun render(src: Drawable, targetSize: Int, lv: Int, budgeted: Boolean = true): Bitmap? {
+    private fun render(
+        src: Drawable,
+        targetSize: Int,
+        lv: Int,
+        budgeted: Boolean = true,
+        scratch: Resampler.Scratch? = null,
+    ): Bitmap? {
         // 离线扫描路径传 budgeted=false: 实时路径需要预算兜底防长尾, 离线则以质量为先跑完全程
         val deadline = if (budgeted) SystemClock.uptimeMillis() + budgetMs(lv) else Long.MAX_VALUE
 
@@ -167,7 +185,7 @@ internal object IconEnhanceEngine {
         if (!budgeted && rasterSize < targetSize &&
             Preferences.Icon.ENHANCE_GPU.get() && !vectorSource
         ) {
-            enhanceLearned(src, rasterSize, targetSize)?.let { return it }
+            enhanceLearned(src, rasterSize, targetSize, scratch)?.let { return it }
         }
 
         // GPU 路径: 开关开启时优先走 AGSL 离屏管线;
@@ -193,10 +211,10 @@ internal object IconEnhanceEngine {
         // 锐化必须与放大绑定, 不能无条件执行: 锐化补偿的是"重采样造成的边缘软化", 源分辨率
         // 本就达标时再锐化只会让边缘过冲, 在深色背景上表现为一圈亮边(负收益)。
         if (rasterSize < targetSize) {
-            pixels = Resampler.upscaleMitchell(pixels, rasterSize, rasterSize, targetSize, targetSize)
+            pixels = Resampler.upscaleMitchell(pixels, rasterSize, rasterSize, targetSize, targetSize, scratch)
             if (SystemClock.uptimeMillis() >= deadline) return null
             if (SystemClock.uptimeMillis() < deadline) {
-                pixels = Resampler.unsharpMask(pixels, targetSize, targetSize, sharpenAmount(lv), SHARPEN_TAU)
+                pixels = Resampler.unsharpMask(pixels, targetSize, targetSize, sharpenAmount(lv), SHARPEN_TAU, scratch)
             }
         }
         if (SystemClock.uptimeMillis() >= deadline) return null
@@ -210,7 +228,12 @@ internal object IconEnhanceEngine {
      * x2 模型的最优输入是"目标的一半"; 源原生分辨率不足时按原生喂入, 输出小于目标再
      * 用 Mitchell 收敛。NN 输出不再追加锐化 —— 细节重建已由模型完成, 再锐化只会过冲。
      */
-    private fun enhanceLearned(src: Drawable, rasterSize: Int, targetSize: Int): Bitmap? {
+    private fun enhanceLearned(
+        src: Drawable,
+        rasterSize: Int,
+        targetSize: Int,
+        scratch: Resampler.Scratch?,
+    ): Bitmap? {
         if (!NcnnSr.isReady) return null
         val inSize = min(rasterSize, (targetSize + 1) / 2)
         val pixels = Resampler.rasterize(src, inSize) ?: return null
@@ -224,7 +247,7 @@ internal object IconEnhanceEngine {
         // toBitmap 的 setPixels 同样是原始拷贝 —— 预乘值进、预乘值存, 链路自洽
         val opx = IntArray(outSize * outSize).also { out.getPixels(it, 0, outSize, 0, 0, outSize, outSize) }
         out.recycle()
-        val scaled = Resampler.upscaleMitchell(opx, outSize, outSize, targetSize, targetSize)
+        val scaled = Resampler.upscaleMitchell(opx, outSize, outSize, targetSize, targetSize, scratch)
         return Resampler.toBitmap(scaled, targetSize)
     }
 

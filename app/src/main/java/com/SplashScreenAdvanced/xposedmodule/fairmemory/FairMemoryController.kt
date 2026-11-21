@@ -9,16 +9,25 @@ import android.os.Bundle
 import android.os.Handler
 import android.os.HandlerThread
 import android.os.IBinder
+import android.os.Looper
 import android.os.Parcel
+import com.SplashScreenAdvanced.xposedmodule.BuildConfig
+import com.SplashScreenAdvanced.xposedmodule.SplashScreenAdvancedApp
 import com.SplashScreenAdvanced.xposedmodule.fairmemory.FairMemoryProtocol.Kind
 import com.SplashScreenAdvanced.xposedmodule.ui.component.clearAppIconCache
 import com.SplashScreenAdvanced.xposedmodule.ui.component.clearInstalledAppsCache
 import com.SplashScreenAdvanced.xposedmodule.utils.XMLog
+import com.lumen.coacervation.engine.LumenEngine
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
 
 /**
- * 接入公平运行内存: 听 TRIM / KILL, 3 秒内释放或备份, 再经 callback Binder 回执。
+ * 金标联盟「公平运行内存」协调器：
+ * 监听 `itgsa.intent.action.TRIM` / `KILL`，在系统 3 秒截止期内使用 1,500ms 工作预算完成
+ * 进程级缓存清理、Native 内存域压低与主线程 GPU/Lumen 图形资源释放，再通过 `FLAG_ONEWAY`
+ * Binder 回执结果。
  *
- * 只装在模块 App 进程。SystemUI 里的 Hook 不属于本应用的高优进程集合, 不能在宿主里注册这些广播。
+ * 只装在模块 App 进程。SystemUI 与 `system_server` 中的 Hook 绝不注册这些广播，也不加载原生内存域 `.so`。
  */
 object FairMemoryController {
     private const val TAG = "FairMemory"
@@ -26,11 +35,16 @@ object FairMemoryController {
     @Volatile
     private var installed = false
 
+    private val mainHandler by lazy { Handler(Looper.getMainLooper()) }
+
     fun install(context: Context) {
         synchronized(this) {
             if (installed) return
-            val app = context.applicationContext
-            val thread = HandlerThread(TAG).apply { start() }
+            val app = context.applicationContext ?: context
+            val thread = HandlerThread(TAG).apply {
+                isDaemon = true
+                start()
+            }
             val handler = Handler(thread.looper)
             val filter = IntentFilter().apply {
                 addAction(FairMemoryProtocol.ACTION_TRIM)
@@ -47,17 +61,60 @@ object FairMemoryController {
         }
     }
 
-    fun onAndroidTrimMemory(level: Int) {
-        // UI_HIDDEN=20, BACKGROUND+=40。10/15 是仍可能下发的 running low/critical。
-        if (level >= 20 || level == 10 || level == 15) {
-            trimLocalCaches("android:$level")
+    fun onAndroidTrimMemory(context: Context, level: Int) {
+        // 20(UI_HIDDEN) 只释放可重建缓存与 Prewarmer, 不丢弃高级材质后端;
+        // 15(RUNNING_CRITICAL) 与 >=80(COMPLETE) 为真正内存告急, 同步释放显卡缓冲与压低 Native Arena 预算
+        val critical = level == 15 || level >= 80
+        val shouldTrim = critical || level >= 20 || level == 10
+        if (shouldTrim) {
+            trimLocalCaches(context, "android:$level", critical = critical)
         }
     }
 
-    fun trimLocalCaches(reason: String) {
+    /**
+     * 执行分层缓存与图形资源回收；返回 true 表示在 [budgetMs] 内完成了主线程/工作线程回收。
+     */
+    fun trimLocalCaches(
+        context: Context,
+        reason: String,
+        critical: Boolean = false,
+        budgetMs: Long = FairMemoryProtocol.WORK_BUDGET_MS,
+    ): Boolean {
+        val app = context.applicationContext ?: context
         clearAppIconCache()
         clearInstalledAppsCache()
-        XMLog.i(TAG) { "trimmed local caches ($reason)" }
+        runCatching { SplashScreenAdvancedApp.container(app).memoryDomains.submitPressure(critical) }
+
+        val uiTrimCompleted = trimMainThreadResources(critical, budgetMs)
+        XMLog.i(TAG) {
+            "trimmed caches ($reason, critical=$critical, uiCompleted=$uiTrimCompleted)"
+        }
+        return uiTrimCompleted
+    }
+
+    private fun trimMainThreadResources(critical: Boolean, budgetMs: Long): Boolean {
+        val action = Runnable {
+            FairMemorySessionStore.trimLiveActivities(critical)
+            if (critical) {
+                runCatching { LumenEngine.releaseGraphics() }
+            }
+        }
+        if (Looper.myLooper() == Looper.getMainLooper()) {
+            action.run()
+            return true
+        }
+        val latch = CountDownLatch(1)
+        val posted = runCatching {
+            mainHandler.post {
+                try {
+                    action.run()
+                } finally {
+                    latch.countDown()
+                }
+            }
+        }.getOrDefault(false)
+        if (!posted) return false
+        return runCatching { latch.await(budgetMs, TimeUnit.MILLISECONDS) }.getOrDefault(false)
     }
 
     private val receiver = object : BroadcastReceiver() {
@@ -77,11 +134,13 @@ object FairMemoryController {
             val callback = common.getBinder(FairMemoryProtocol.KEY_CALLBACK)
             val extra = extras.getBundle(FairMemoryProtocol.BUNDLE_EXTRA)
             val kind = FairMemoryProtocol.kindOf(intent.action, requestedAction)
+            val isDebugProbe = BuildConfig.DEBUG &&
+                intent.getBooleanExtra(FairMemoryProtocol.DEBUG_PROBE_EXTRA, false)
 
             XMLog.i(TAG) {
                 buildString {
                     append("received kind=$kind notifyType=$notifyType notifyId=$notifyId")
-                    append(" reason=$reason action=$requestedAction")
+                    append(" reason=$reason action=$requestedAction probe=$isDebugProbe")
                     extra?.let {
                         val heap = it.getInt(FairMemoryProtocol.KEY_HEAP_ALLOC, it.getInt(FairMemoryProtocol.KEY_HEAP_SIZE))
                         append(" heapAlloc=$heap")
@@ -95,14 +154,27 @@ object FairMemoryController {
             val result = runCatching {
                 when (kind) {
                     Kind.Trim -> {
-                        trimLocalCaches(reason ?: "trim")
-                        FairMemoryProtocol.RESULT_OK
+                        val completed = trimLocalCaches(
+                            context = context,
+                            reason = reason ?: "trim",
+                            critical = true,
+                            budgetMs = FairMemoryProtocol.WORK_BUDGET_MS,
+                        )
+                        if (completed) FairMemoryProtocol.RESULT_OK else FairMemoryProtocol.RESULT_FAILED
                     }
+
                     Kind.Kill -> {
-                        trimLocalCaches(reason ?: "kill")
+                        // KILL 优先级最高: 先同步落盘导航状态, 再尽力在 1.5s 预算内回收内存并稳定回执 OK
                         FairMemorySessionStore.persistForKill(context)
+                        trimLocalCaches(
+                            context = context,
+                            reason = reason ?: "kill",
+                            critical = true,
+                            budgetMs = FairMemoryProtocol.WORK_BUDGET_MS,
+                        )
                         FairMemoryProtocol.RESULT_OK
                     }
+
                     Kind.Unknown -> FairMemoryProtocol.RESULT_FAILED
                 }
             }.getOrElse { t ->
@@ -122,9 +194,12 @@ object FairMemoryController {
                 extra = Bundle().apply {
                     putString(
                         FairMemoryProtocol.KEY_REPLY,
-                        if (result == FairMemoryProtocol.RESULT_OK) kind.name.lowercase() else "failed"
+                        if (result == FairMemoryProtocol.RESULT_OK) kind.name.lowercase() else "failed",
                     )
-                }
+                    if (isDebugProbe) {
+                        putBoolean(FairMemoryProtocol.DEBUG_PROBE_EXTRA, true)
+                    }
+                },
             )
         }
     }
@@ -135,10 +210,9 @@ object FairMemoryController {
         notifyId: Int,
         result: Int,
         extra: Bundle,
-    ) {
+    ): Boolean {
         val data = Parcel.obtain()
-        val replyParcel = Parcel.obtain()
-        try {
+        return try {
             data.writeInt(notifyType)
             data.writeInt(notifyId)
             data.writeInt(result)
@@ -146,14 +220,13 @@ object FairMemoryController {
             callback.transact(
                 FairMemoryProtocol.TRANSACTION_EXCEPTION_REPLY,
                 data,
-                replyParcel,
-                IBinder.FLAG_ONEWAY
+                null,
+                IBinder.FLAG_ONEWAY,
             )
-            replyParcel.readException()
         } catch (t: Throwable) {
             XMLog.e(TAG, t) { "fair-memory reply failed notifyId=$notifyId" }
+            false
         } finally {
-            replyParcel.recycle()
             data.recycle()
         }
     }

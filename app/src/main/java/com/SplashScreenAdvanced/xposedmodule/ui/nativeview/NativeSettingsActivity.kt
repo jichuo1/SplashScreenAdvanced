@@ -76,7 +76,7 @@ import kotlinx.coroutines.cancel
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import io.github.jichuo1.meguviz.android.extensions.isUiInNightMode
-import org.koin.java.KoinJavaComponent
+import com.SplashScreenAdvanced.xposedmodule.SplashScreenAdvancedApp
 
 private val SYSTEM_INSETS = WindowInsetsCompat.Type.systemBars() or WindowInsetsCompat.Type.displayCutout()
 
@@ -110,8 +110,9 @@ private const val DOCK_FALLBACK_HEIGHT_DP = 68
 /** Each settings page is a native Activity; the engine owns the title and container transition. */
 abstract class NativeSettingsActivity : Activity() {
     abstract val pageRoute: Route
-    val repository: GlobalPreferencesRepository by lazy { KoinJavaComponent.get(GlobalPreferencesRepository::class.java) }
-    val uiState: GlobalUIViewModel by lazy { KoinJavaComponent.get(GlobalUIViewModel::class.java) }
+    private val appContainer by lazy(LazyThreadSafetyMode.NONE) { SplashScreenAdvancedApp.container(this) }
+    val repository: GlobalPreferencesRepository get() = appContainer.preferencesRepository
+    val uiState: GlobalUIViewModel get() = appContainer.uiState
     val meguviz = MeguvizFamilyBridge(this)
     val lumen = LumenActivityDelegate(this, ::resolvePalette)
     val elastic by lazy { LumenElasticInteraction(this, lumen) }
@@ -149,6 +150,7 @@ abstract class NativeSettingsActivity : Activity() {
     private val homePageHosts = mutableListOf<FrameLayout>()
     private var touching = false
     private var prewarmQueued = false
+    private var initialHomeTab = 0
     lateinit var pageUi: NativePageUi
         private set
     protected var restoredPageState: Bundle? = null
@@ -176,7 +178,11 @@ abstract class NativeSettingsActivity : Activity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        FairMemorySessionStore.registerActivity(this)
         restoredPageState = savedInstanceState?.getBundle("native.page")
+        initialHomeTab = (restoredPageState?.takeIf { it.containsKey("native.home.tab") }?.getInt("native.home.tab")
+            ?: if (savedInstanceState == null && pageRoute == Route.Main) FairMemorySessionStore.consumeRestoreHomeTab(this) else 0)
+            .coerceIn(0, SettingsTab.entries.lastIndex)
         renderingConfig = repository.uiConfigFlow.value
         renderingSkin = LumenEngine.requestedMaterial(this)
         renderingBackground = LiquidBackgroundStore.read(this).config
@@ -384,6 +390,7 @@ abstract class NativeSettingsActivity : Activity() {
         }
         pager.onPageSelected = { index ->
             ensureHomePage(index)
+            FairMemorySessionStore.rememberHomeTab(index)
             pageUi.shownTab.value = SettingsTab.entries[index]
             stretches.getOrNull(previousPage)?.let(lumen::finishStretch)
             previousPage = index
@@ -392,7 +399,8 @@ abstract class NativeSettingsActivity : Activity() {
             updatePageTitle(getString(SettingsTab.entries[index].titleRes))
         }
         pager.onMotionStarted = { stretches.forEach(lumen::finishStretch) }
-        val restored = restoredPageState?.getInt("native.home.tab")?.coerceIn(0, SettingsTab.entries.lastIndex) ?: 0
+        val restored = initialHomeTab
+        FairMemorySessionStore.rememberHomeTab(restored)
         ensureHomePage(restored)
         pageUi.shownTab.value = SettingsTab.entries[restored]
         pager.selectPage(restored, false)
@@ -441,7 +449,7 @@ abstract class NativeSettingsActivity : Activity() {
                 button(back, start = 5)
             }
             // The home body restores its dock page before the capsule exists, so the title starts from the restored tab.
-            val restoredTab = restoredPageState?.getInt("native.home.tab")?.coerceIn(0, SettingsTab.entries.lastIndex) ?: 0
+            val restoredTab = initialHomeTab
             val initialTitle = intent.getStringExtra("native.title")
                 ?: getString(if (isMain) SettingsTab.entries[restoredTab].titleRes else pageTitleResource(pageRoute))
             val title = pageUi.text(initialTitle, 20f, bold = true).apply {
@@ -832,6 +840,7 @@ abstract class NativeSettingsActivity : Activity() {
         }
         if (recoverDegradedGlass()) return
         FairMemorySessionStore.remember(pageRoute)
+        homePager?.let { FairMemorySessionStore.rememberHomeTab(it.selectedPage) }
         uiState.refreshRestartState()
         pageUi.refresh()
         if (pageRoute == Route.Main && !prewarmQueued) {
@@ -864,6 +873,15 @@ abstract class NativeSettingsActivity : Activity() {
 
     override fun onPause() { startedJob?.cancel(); startedJob = null; reveal.cancel(); elastic.clear(); meguviz.onPause(); super.onPause() }
     override fun onStop() { startedJob?.cancel(); startedJob = null; elastic.clear(); meguviz.onStop(); lumen.onStop(); super.onStop() }
+    internal fun trimUiMemory(critical: Boolean) {
+        meguviz.trimMemory(critical)
+        lumen.onTrimMemory(if (critical) TRIM_MEMORY_RUNNING_CRITICAL else TRIM_MEMORY_UI_HIDDEN)
+        if (critical) {
+            reveal.cancel()
+            elastic.clear()
+        }
+    }
+
     override fun onTrimMemory(level: Int) { lumen.onTrimMemory(level); super.onTrimMemory(level) }
     @Deprecated("Deprecated in Java")
     override fun onLowMemory() { lumen.onLowMemory(); super.onLowMemory() }
@@ -875,6 +893,7 @@ abstract class NativeSettingsActivity : Activity() {
     }
 
     override fun onDestroy() {
+        FairMemorySessionStore.unregisterActivity(this)
         if (backCallbackRegistered) onBackInvokedDispatcher.unregisterOnBackInvokedCallback(backCallback)
         backCallbackRegistered = false
         uiScope.cancel()

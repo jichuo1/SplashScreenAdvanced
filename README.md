@@ -92,7 +92,7 @@
 
 MIUI / HyperOS 与 ColorOS 走专门分支，其余系统走 AOSP 通用路径。
 
-设置界面基于 [LumenCoacervationEngine](https://github.com/Meguvizarchic/LumenCoacervationEngine) 与 Meguviz 家族（[MeguvizRef](https://github.com/Meguvizarchic/MeguvizRef)、[MeguvizUI](https://github.com/Meguvizarchic/MeguvizUI)、[MeguvizAndroid](https://github.com/Meguvizarchic/MeguvizAndroid)、[MeguvizDrawable](https://github.com/Meguvizarchic/MeguvizDrawable)）构建：材质、浮动顶底栏、分页与控件由引擎提供；视图与 Drawable 的所有权、窗口 Insets 和反射由 Meguviz 家族提供。
+设置界面与运行时基于 [LumenCoacervationEngine](https://github.com/Meguvizarchic/LumenCoacervationEngine) `1.6.2` 与 Meguviz 家族（[MeguvizHook](https://github.com/Meguvizarchic/MeguvizHook)、[DexMeguviz](https://github.com/Meguvizarchic/DexMeguviz)、[MeguvizRef](https://github.com/Meguvizarchic/MeguvizRef)、[MeguvizUI](https://github.com/Meguvizarchic/MeguvizUI)、[MeguvizAndroid](https://github.com/Meguvizarchic/MeguvizAndroid)、[MeguvizDrawable](https://github.com/Meguvizarchic/MeguvizDrawable)、[MeguvizMemory](https://github.com/Meguvizarchic/MeguvizMemory)）构建：材质、浮动顶底栏、分页与控件由引擎提供；Hook 调度、DEX 查询、视图与 Drawable 生命周期、窗口 Insets、反射与公平内存域管理由 Meguviz 家族提供。
 
 ---
 
@@ -198,10 +198,10 @@ cd SplashScreenAdvanced
 | [MeguvizRef](https://github.com/Meguvizarchic/MeguvizRef) | 运行期反射与成员解析 |
 | [MeguvizUI](https://github.com/Meguvizarchic/MeguvizUI) | 原生 View 的身份与生命周期 |
 | [MeguvizAndroid](https://github.com/Meguvizarchic/MeguvizAndroid) | 窗口会话、Insets 与帧调度 |
-| [MeguvizDrawable](https://github.com/Meguvizarchic/MeguvizDrawable) | Drawable 所有权与释放 |
-| [DexKit](https://github.com/LuckyPray/DexKit) | 宿主类查找 |
-| [BetterAndroid](https://github.com/BetterAndroid/BetterAndroid) | Android 系统扩展 |
-| [Koin](https://github.com/InsertKoinIO/koin) | 依赖注入 |
+| [MeguvizDrawable](https://github.com/Meguvizarchic/MeguvizDrawable) | Drawable 所有权、FlightCache 与释放 |
+| [MeguvizHook](https://github.com/Meguvizarchic/MeguvizHook) | Hook 统一封装与 libxposed API 101/102 双后端热重载 |
+| [DexMeguviz](https://github.com/Meguvizarchic/DexMeguviz) | QueryIR 宿主 DEX 类查找 |
+| [MeguvizMemory](https://github.com/Meguvizarchic/MeguvizMemory) | 受控内存域、内存预算观察与公平运行内存配合 |
 | [ncnn](https://github.com/Tencent/ncnn) | 画质增强的超分推理 |
 | [waifu2x-ncnn-vulkan](https://github.com/nihui/waifu2x-ncnn-vulkan) | 超分模型（源自 waifu2x） |
 | [Hide My Applist](https://github.com/Dr-TSNG/Hide-My-Applist) | 应用列表获取思路 |

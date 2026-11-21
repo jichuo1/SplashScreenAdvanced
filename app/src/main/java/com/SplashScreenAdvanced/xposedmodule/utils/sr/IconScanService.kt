@@ -16,7 +16,9 @@ import android.graphics.drawable.Drawable
 import android.os.IBinder
 import androidx.core.app.NotificationCompat
 import com.SplashScreenAdvanced.xposedmodule.R
+import com.SplashScreenAdvanced.xposedmodule.SplashScreenAdvancedApp
 import com.SplashScreenAdvanced.xposedmodule.utils.enhance.IconEnhanceEngine
+import com.SplashScreenAdvanced.xposedmodule.utils.enhance.Resampler
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -24,6 +26,7 @@ import kotlinx.coroutines.cancel
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.yield
 import java.io.ByteArrayOutputStream
 import java.util.concurrent.atomic.AtomicBoolean
 
@@ -109,60 +112,70 @@ class IconScanService : Service() {
         }.getOrDefault(emptyList())
         val total = packages.size
 
+        val domains = SplashScreenAdvancedApp.container(this).memoryDomains
+        domains.restoreNormalBudget()
+        val scratch = Resampler.Scratch()
+        val webpBuffer = ByteArrayOutputStream(32 * 1024)
+
         val index = IconCacheStore.readIndex(this)
         var scanned = 0
         var processed = 0
         var lastNotifyAt = 0L
 
-        for (packageInfo in packages) {
-            if (!currentCoroutineContext().isActive) break
-            scanned++
-            val app = packageInfo.applicationInfo ?: continue
-            val pkg = packageInfo.packageName
-            if (pkg == packageName) continue   // 跳过模块自身
+        try {
+            for (packageInfo in packages) {
+                if (!currentCoroutineContext().isActive) break
+                if (domains.isUnderCriticalPressure) yield()
+                scanned++
+                val app = packageInfo.applicationInfo ?: continue
+                val pkg = packageInfo.packageName
+                if (pkg == packageName) continue   // 跳过模块自身
 
-            val cached = index.entries[pkg]
-            // 除版本与尺寸外还要确认文件确实存在: 缓存文件可能被系统清理或外部删除, 此时应当
-            // 重建, 而不是让索引指向空文件(只做元数据比对的话这种缺失永远不会自愈)
-            val upToDate = cached != null &&
-                    cached.versionCode == packageInfo.longVersionCode &&
-                    cached.variants.map { it.size }.toSet() == wantedSizes &&
-                    cached.allFiles().all { IconCacheStore.fileFor(this, it).isFile }
-            if (upToDate) {
-                processed++
-            } else {
-                val drawable = loadIcon(pm, app, requestDensity)
-                val variants = if (drawable == null) {
-                    emptyList()
+                val cached = index.entries[pkg]
+                // 除版本与尺寸外还要确认文件确实存在: 缓存文件可能被系统清理或外部删除, 此时应当
+                // 重建, 而不是让索引指向空文件(只做元数据比对的话这种缺失永远不会自愈)
+                val upToDate = cached != null &&
+                        cached.versionCode == packageInfo.longVersionCode &&
+                        cached.variants.map { it.size }.toSet() == wantedSizes &&
+                        cached.allFiles().all { IconCacheStore.fileFor(this, it).isFile }
+                if (upToDate) {
+                    processed++
                 } else {
-                    sizes.mapNotNull { size -> renderVariant(drawable, pkg, size) }
-                }
-                // 只有全部尺寸都产出成功才更新索引, 否则下次扫描会重做(而不是留下半套变体)
-                if (variants.size == sizes.size) {
-                    val entry = IconCacheStore.Entry(
-                        file = variants.first().file,
-                        versionCode = packageInfo.longVersionCode,
-                        targetSize = variants.first().size,
-                        createdAt = System.currentTimeMillis(),
-                        variants = variants,
-                    )
-                    // 先落文件再更新索引: 反过来的话写文件失败就把已有缓存也弄丢了
-                    if (IconCacheStore.putEntry(this, pkg, entry)) {
-                        processed++
-                        cached?.allFiles()?.forEach { IconCacheStore.fileFor(this, it).delete() }
+                    val drawable = loadIcon(pm, app, requestDensity)
+                    val variants = if (drawable == null) {
+                        emptyList()
+                    } else {
+                        sizes.mapNotNull { size -> renderVariant(drawable, pkg, size, scratch, webpBuffer) }
+                    }
+                    // 只有全部尺寸都产出成功才更新索引, 否则下次扫描会重做(而不是留下半套变体)
+                    if (variants.size == sizes.size) {
+                        val entry = IconCacheStore.Entry(
+                            file = variants.first().file,
+                            versionCode = packageInfo.longVersionCode,
+                            targetSize = variants.first().size,
+                            createdAt = System.currentTimeMillis(),
+                            variants = variants,
+                        )
+                        // 先落文件再更新索引: 反过来的话写文件失败就把已有缓存也弄丢了
+                        if (IconCacheStore.putEntry(this, pkg, entry)) {
+                            processed++
+                            cached?.allFiles()?.forEach { IconCacheStore.fileFor(this, it).delete() }
+                        }
                     }
                 }
+
+                val now = System.currentTimeMillis()
+                if (now - lastNotifyAt > NOTIFY_INTERVAL_MS) {
+                    lastNotifyAt = now
+                    notify(buildNotification(scanned, total, pkg))
+                }
             }
 
-            val now = System.currentTimeMillis()
-            if (now - lastNotifyAt > NOTIFY_INTERVAL_MS) {
-                lastNotifyAt = now
-                notify(buildNotification(scanned, total, pkg))
-            }
+            notify(buildNotification(scanned, total, null))
+            sweepOrphans()
+        } finally {
+            domains.restoreNormalBudget()
         }
-
-        notify(buildNotification(scanned, total, null))
-        sweepOrphans()
     }
 
     /**
@@ -221,11 +234,17 @@ class IconScanService : Service() {
     }
 
     /** 渲染并落盘一个尺寸的变体; 任一步失败返回 null, 由调用方决定是否整体放弃该应用 */
-    private fun renderVariant(drawable: Drawable, pkg: String, size: Int): IconCacheStore.Variant? {
+    private fun renderVariant(
+        drawable: Drawable,
+        pkg: String,
+        size: Int,
+        scratch: Resampler.Scratch,
+        webpBuffer: ByteArrayOutputStream,
+    ): IconCacheStore.Variant? {
         var bitmap: Bitmap? = null
         val bytes = runCatching {
-            bitmap = IconEnhanceEngine.enhanceOffline(drawable, size)
-            bitmap?.let { encodeLosslessWebp(it) }
+            bitmap = IconEnhanceEngine.enhanceOffline(drawable, size, scratch)
+            bitmap?.let { encodeLosslessWebp(it, webpBuffer) }
         }.getOrNull()
         bitmap?.recycle()
         if (bytes == null) return null
@@ -238,11 +257,10 @@ class IconScanService : Service() {
     }
 
     /** WebP **无损**编码: 有损会引入新伪影, 与提升画质的目标相悖 */
-    private fun encodeLosslessWebp(bitmap: Bitmap): ByteArray? = runCatching {
-        ByteArrayOutputStream().use { out ->
-            bitmap.compress(Bitmap.CompressFormat.WEBP_LOSSLESS, 100, out)
-            out.toByteArray()
-        }
+    private fun encodeLosslessWebp(bitmap: Bitmap, buffer: ByteArrayOutputStream): ByteArray? = runCatching {
+        buffer.reset()
+        bitmap.compress(Bitmap.CompressFormat.WEBP_LOSSLESS, 100, buffer)
+        buffer.toByteArray()
     }.getOrNull()
 
     // ---------------------------------------------------------------- 通知

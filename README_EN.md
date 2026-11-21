@@ -86,7 +86,7 @@ MIUI / HyperOS and ColorOS are handled by dedicated branches; other systems use 
 
 ### Settings UI
 
-The UI uses native Android Views and integrates [LumenCoacervationEngine](https://github.com/Meguvizarchic/LumenCoacervationEngine) `1.6.1` together with the Meguviz family ([MeguvizRef](https://github.com/Meguvizarchic/MeguvizRef), [MeguvizUI](https://github.com/Meguvizarchic/MeguvizUI), [MeguvizAndroid](https://github.com/Meguvizarchic/MeguvizAndroid), [MeguvizDrawable](https://github.com/Meguvizarchic/MeguvizDrawable)). Native Activities host the settings pages; engine surfaces style cards, the floating top capsule, the dock and dialogs. The engine's container morph controller drives secondary-page entry, closing, and predictive back, and its pager, accordion and text chain drive page switching and the expansion of dependent rows. Switches, checkboxes and text fields wear the engine's surfaces and drawables, sliders are the engine's own slider, and color gestures use native widgets and Canvas; the Meguviz libraries own view identity, drawables, window insets and reflection.
+The UI and runtime use native Android Views and integrate [LumenCoacervationEngine](https://github.com/Meguvizarchic/LumenCoacervationEngine) `1.6.2` together with the Meguviz family ([MeguvizHook](https://github.com/Meguvizarchic/MeguvizHook), [DexMeguviz](https://github.com/Meguvizarchic/DexMeguviz), [MeguvizRef](https://github.com/Meguvizarchic/MeguvizRef), [MeguvizUI](https://github.com/Meguvizarchic/MeguvizUI), [MeguvizAndroid](https://github.com/Meguvizarchic/MeguvizAndroid), [MeguvizDrawable](https://github.com/Meguvizarchic/MeguvizDrawable), [MeguvizMemory](https://github.com/Meguvizarchic/MeguvizMemory)). Native Activities host the settings pages; engine surfaces style cards, the floating top capsule, the dock and dialogs. The engine's container morph controller drives secondary-page entry, closing, and predictive back, and its pager, accordion and text chain drive page switching and the expansion of dependent rows. Switches, checkboxes and text fields wear the engine's surfaces and drawables, sliders are the engine's own slider, and color gestures use native widgets and Canvas; the Meguviz libraries own Hook dispatch, QueryIR DEX resolution, view identity, drawables, window insets, managed memory domains and reflection.
 
 The settings are five horizontal dock pages: Home (module status and scope), Icon, Background, Display and Module. Each page groups its rows under titled sections, and the search in the top capsule jumps straight to a single setting, switching page and highlighting the row.
 
@@ -100,7 +100,7 @@ The settings are five horizontal dock pages: Home (module status and scope), Ico
 
 The Module page's Appearance section provides soft light or advanced glass, classic or wallpaper-derived colors, a background image, and optional live backdrop sampling of this app window. The engine automatically falls back when advanced rendering fails and stores its material health state in the module app’s private storage.
 
-The app UI and page state no longer use Compose, Miuix, or Navigation 3. Existing preference keys, application selection and saving, backup formats, and FairMemory restoration tokens remain compatible. Native saved state restores application lists and editing drafts. The historical `hyperx-compose` module is retained in the repository but excluded from the app build.
+The app UI and page state no longer use Compose, Miuix, Navigation 3, or Koin. Existing preference keys, application selection and saving, backup formats, and FairMemory restoration tokens remain compatible. Native saved state restores application lists and editing drafts, and the legacy `hyperx-compose` module has been removed from the build.
 
 ---
 
@@ -206,10 +206,10 @@ The original author's personal branding assets, community links and donation inf
 | [MeguvizRef](https://github.com/Meguvizarchic/MeguvizRef) | Runtime reflection and member resolution |
 | [MeguvizUI](https://github.com/Meguvizarchic/MeguvizUI) | Native View identity and lifecycle |
 | [MeguvizAndroid](https://github.com/Meguvizarchic/MeguvizAndroid) | Window sessions, insets and frame scheduling |
-| [MeguvizDrawable](https://github.com/Meguvizarchic/MeguvizDrawable) | Drawable ownership and release |
-| [DexKit](https://github.com/LuckyPray/DexKit) | Host class lookup |
-| [BetterAndroid](https://github.com/BetterAndroid/BetterAndroid) | Android system extensions |
-| [Koin](https://github.com/InsertKoinIO/koin) | Dependency injection |
+| [MeguvizDrawable](https://github.com/Meguvizarchic/MeguvizDrawable) | Drawable ownership, FlightCache, and release |
+| [MeguvizHook](https://github.com/Meguvizarchic/MeguvizHook) | Hook dispatch and libxposed API 101/102 dual-backend hot reload |
+| [DexMeguviz](https://github.com/Meguvizarchic/DexMeguviz) | QueryIR host DEX class lookup |
+| [MeguvizMemory](https://github.com/Meguvizarchic/MeguvizMemory) | Managed memory domains, pressure observer, and fair-memory coordination |
 | [ncnn](https://github.com/Tencent/ncnn) | Super-resolution inference for the quality enhancement |
 | [waifu2x-ncnn-vulkan](https://github.com/nihui/waifu2x-ncnn-vulkan) | Super-resolution model (from waifu2x) |
 | [Hide My Applist](https://github.com/Dr-TSNG/Hide-My-Applist) | App list retrieval approach |

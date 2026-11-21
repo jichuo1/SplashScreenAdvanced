@@ -11,13 +11,16 @@ import java.lang.reflect.Constructor
 import java.lang.reflect.Field
 import java.lang.reflect.Member
 import java.lang.reflect.Method
+import java.util.concurrent.ConcurrentHashMap
 import kotlin.reflect.KClass
 
 /*
- * 宿主类与成员的查找入口，成员解析统一经 MeguvizRef（CodeScope + QuerySpec）。
+ * 宿主类与成员的查找入口，成员解析统一经 MeguvizRef 1.2.0（CodeScope + QuerySpec + resolveRaw）。
  *
- * 查找语义：默认只看声明类自身（Hierarchy.DECLARED），需要沿父类链时显式传 superclasses = true；
- * 找不到、签名无法加载或解析不完整且无命中时一律返回 null，由调用方决定是否降级。
+ * 高性能特性：
+ * - [withMemberLookupBatch] 在初始化期共享同一个 [CodeScope]，消除 ~25 次重复开关 Schema 的开销；
+ * - 对非谓词查询启用进程级正/负缓存，避免重复进入反射扫描；
+ * - 热重载时通过 [clearMemberLookupCache] 清空缓存。
  */
 
 /** 成员筛选条件，写法沿用既有调用点的 DSL */
@@ -48,13 +51,24 @@ internal class MemberQuery {
         exactParameters = emptyArray()
     }
 
+    internal fun cacheKeyOrNull(owner: Class<*>, kind: MemberKind, hierarchy: Hierarchy): LookupCacheKey? {
+        if (needsPostFilter) return null
+        return LookupCacheKey(
+            owner = owner,
+            kind = kind,
+            hierarchy = hierarchy,
+            name = name,
+            parameterCount = parameterCount,
+            exactParameters = exactParameters?.toList(),
+        )
+    }
+
     internal fun toSpec(owner: Class<*>, kind: MemberKind, hierarchy: Hierarchy): QuerySpec {
         val builder = QuerySpec.builder(owner, kind).hierarchy(hierarchy)
         name?.let { builder.name(it) }
         val exact = exactParameters
         if (exact != null) builder.parameters(*exact)
         else if (parameterCount >= 0) builder.parameterCount(parameterCount)
-        // 谓词条件 MeguvizRef 查不了，先按名称 / 个数取全集，再在这里筛
         builder.selection(if (needsPostFilter) Selection.ALL else Selection.FIRST)
         return builder.build()
     }
@@ -69,30 +83,91 @@ internal class MemberQuery {
             else -> return true
         }
         return (countPredicate?.invoke(types.size) ?: true) &&
-                (parameterPredicate?.invoke(types.asList()) ?: true)
+            (parameterPredicate?.invoke(types.asList()) ?: true)
     }
 }
+
+internal data class LookupCacheKey(
+    val owner: Class<*>,
+    val kind: MemberKind,
+    val hierarchy: Hierarchy,
+    val name: String?,
+    val parameterCount: Int,
+    val exactParameters: List<Class<*>>?,
+)
 
 private val acceptedStatuses = setOf(
     ResolutionStatus.RESOLVED,
     ResolutionStatus.ALL_MATCHES,
-    // 个别候选签名无法加载时整体标 PARTIAL，但已命中的成员仍然有效
     ResolutionStatus.PARTIAL,
 )
 
-private fun Class<*>.firstMember(kind: MemberKind, hierarchy: Hierarchy, query: MemberQuery): Member? =
-    try {
-        // 短命作用域：成员导出后即关闭，不持有加载器，也不占绑定容量
-        CodeScope.open(classLoader ?: ClassLoader.getSystemClassLoader()).use { scope ->
-            val result = scope.resolve(query.toSpec(this, kind, hierarchy))
-            if (result.status() !in acceptedStatuses) return@use null
-            result.members().firstNotNullOfOrNull { token ->
-                scope.exportRaw(token).takeIf { query.accepts(it) }
+private class BatchSession(val loader: ClassLoader, val scope: CodeScope) : AutoCloseable {
+    override fun close() {
+        runCatching { scope.close() }
+    }
+}
+
+private val activeBatch = ThreadLocal<BatchSession?>()
+private val memberHitCache = ConcurrentHashMap<LookupCacheKey, Member>()
+private val memberMissCache = ConcurrentHashMap.newKeySet<LookupCacheKey>()
+
+internal fun clearMemberLookupCache() {
+    memberHitCache.clear()
+    memberMissCache.clear()
+}
+
+/**
+ * 在当前线程打开并复用单个 [CodeScope]，用于启动期集中解析数十个宿主成员。
+ */
+internal fun <T> withMemberLookupBatch(loader: ClassLoader?, block: () -> T): T {
+    val effective = loader ?: ClassLoader.getSystemClassLoader()
+    val previous = activeBatch.get()
+    if (previous != null && previous.loader === effective) {
+        return block()
+    }
+    val batch = runCatching { BatchSession(effective, CodeScope.open(effective)) }.getOrNull()
+        ?: return block()
+    activeBatch.set(batch)
+    return try {
+        block()
+    } finally {
+        activeBatch.set(previous)
+        batch.close()
+    }
+}
+
+private fun resolveWithScope(scope: CodeScope, owner: Class<*>, kind: MemberKind, hierarchy: Hierarchy, query: MemberQuery): Member? {
+    val result = scope.resolveRaw(query.toSpec(owner, kind, hierarchy))
+    if (result.status() !in acceptedStatuses) return null
+    return result.members().firstOrNull { query.accepts(it) }
+}
+
+private fun Class<*>.firstMember(kind: MemberKind, hierarchy: Hierarchy, query: MemberQuery): Member? {
+    val cacheKey = query.cacheKeyOrNull(this, kind, hierarchy)
+    if (cacheKey != null) {
+        memberHitCache[cacheKey]?.let { return it }
+        if (cacheKey in memberMissCache) return null
+    }
+    val resolved = try {
+        val loader = classLoader ?: ClassLoader.getSystemClassLoader()
+        val existing = activeBatch.get()
+        if (existing != null && existing.loader === loader) {
+            resolveWithScope(existing.scope, this, kind, hierarchy, query)
+        } else {
+            CodeScope.open(loader).use { scope ->
+                resolveWithScope(scope, this, kind, hierarchy, query)
             }
         }
     } catch (_: Throwable) {
         null
     }
+    if (cacheKey != null) {
+        if (resolved != null) memberHitCache[cacheKey] = resolved
+        else memberMissCache += cacheKey
+    }
+    return resolved
+}
 
 private fun hierarchyOf(superclasses: Boolean) = if (superclasses) Hierarchy.SUPERCLASSES else Hierarchy.DECLARED
 

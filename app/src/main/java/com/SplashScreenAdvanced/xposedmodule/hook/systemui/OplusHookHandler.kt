@@ -16,12 +16,12 @@ object OplusHookHandler : BaseHookHandler() {
         // ColorOS fills/updates the background on its executor after makeSplashScreenContentView returns.
         // Follow the exact splash View rather than the finished ThreadLocal session or a latest package name.
         SystemUIHooker.Members.setContentViewBackground_OplusShellStartingWindowManager.addBeforeHook({ true }) {
-            val background = BgHookHandler.backgroundFor(args.getOrNull(0)) ?: return@addBeforeHook
+            val background = BgHookHandler.backgroundFor(argOrNull(0)) ?: return@addBeforeHook
             if (background.customApplied) {
                 printLog { "ColorOS: keep applied custom splash background" }
                 resultNull()
             } else {
-                val preview = args.getOrNull(1) as? Drawable ?: return@addBeforeHook
+                val preview = argOrNull(1) as? Drawable ?: return@addBeforeHook
                 args(1).set(splashBackgroundWithPreview(background.color, preview))
                 printLog { "ColorOS: keep opaque splash color behind system preview" }
             }
@@ -33,10 +33,7 @@ object OplusHookHandler : BaseHookHandler() {
             result = IconHookHandler.processIconDrawable(result as Drawable)
         }
 
-        // 禁止读取 WindowAttrs 缓存
-        SystemUIHooker.Members.getWindowAttrsIfPresent_OplusShellStartingWindowManager.addBeforeHook {
-            printLog { "ColorOS: getWindowAttrsIfPresent_OplusShellStartingWindowManager(): return false" }
-            resultFalse()
-        }
+        // 禁止读取 WindowAttrs 缓存 — 使用 MeguvizHook FusedConstantDispatchChannel 零分配返回 false
+        SystemUIHooker.Members.getWindowAttrsIfPresent_OplusShellStartingWindowManager.replaceConstant(false)
     }
 }

@@ -56,7 +56,7 @@ internal object IconCacheClient {
         if (packageName.isEmpty() || targetSize <= 0) return null
 
         val key = "$packageName|$targetSize|$sourceDir"
-        synchronized(cache) { cache[key] }?.let { return BitmapDrawable(it) }
+        synchronized(cache) { cache[key] }?.let { return BitmapDrawable(context.resources, it) }
 
         misses[key]?.let { missedAt ->
             if (SystemClock.elapsedRealtime() - missedAt < MISS_TTL_MS) return null
@@ -75,7 +75,7 @@ internal object IconCacheClient {
             return null
         }
         synchronized(cache) { cache[key] = bitmap }
-        return BitmapDrawable(bitmap)
+        return BitmapDrawable(context.resources, bitmap)
     }
 
     fun clearCache() {

@@ -38,10 +38,8 @@
     <string name="enable_log_tips">Журнал автоматически отключается через 24 часа</string>
     <string name="hide_icon">Скрыть значок в лаунчере</string>
     <string name="blur">Эффект размытия</string>
-    <string name="blur_miuix_only">Размытие доступно только в стиле MIUI; Material You использует тональные поверхности</string>
     <string name="ui_style">Стиль интерфейса</string>
     <string name="ui_style_tips">Стиль MIUI сохраняет гиперэллиптические формы, масштабирование при нажатии и верхнее размытие; Material You следует цветам обоев и использует скругленные углы, рябь и системную прокрутку.</string>
-    <string name="ui_style_miuix">MIUI</string>
     <string name="ui_style_material_you">Material You</string>
     <string name="app_language">Язык</string>
     <string name="language_follow_system">Как в системе</string>

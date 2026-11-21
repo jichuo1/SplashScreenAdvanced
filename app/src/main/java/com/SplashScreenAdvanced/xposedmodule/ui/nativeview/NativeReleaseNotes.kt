@@ -23,11 +23,15 @@ import com.SplashScreenAdvanced.xposedmodule.utils.update.ReleaseNotesMarkdown
 import com.SplashScreenAdvanced.xposedmodule.utils.update.ReleaseNotesMarkdown.Block
 import com.SplashScreenAdvanced.xposedmodule.utils.update.ReleaseNotesMarkdown.Kind
 import com.SplashScreenAdvanced.xposedmodule.utils.update.ReleaseNotesMarkdown.Style
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.asExecutor
 
 /** Keep text in a single native layout per table-delimited section, even for long announcements. */
 internal fun NativePageUi.releaseNotes(source: String): LinearLayout = column().apply {
     clipChildren = true
     clipToPadding = true
+    val executor = Dispatchers.Default.asExecutor()
+    var sectionIndex = 0
     val section = mutableListOf<Block>()
     fun flush() {
         if (section.isEmpty()) return
@@ -49,7 +53,14 @@ internal fun NativePageUi.releaseNotes(source: String): LinearLayout = column().
                 if (block.centered) span(android.text.style.AlignmentSpan.Standard(android.text.Layout.Alignment.ALIGN_CENTER))
             }
         }
-        addView(notesText().apply { text = rendered }, LinearLayout.LayoutParams(-1, -2))
+        val targetView = notesText()
+        addView(targetView, LinearLayout.LayoutParams(-1, -2))
+        activity.meguviz.bindPrecomputedOrDirectText(
+            targetView,
+            "release-notes/${sectionIndex++}",
+            rendered,
+            executor,
+        )
         section.clear()
     }
     ReleaseNotesMarkdown.parse(source).forEach { block ->
@@ -65,7 +76,14 @@ internal fun NativePageUi.releaseNotes(source: String): LinearLayout = column().
                         rendered.append(styledInline(cell))
                     }
                 }
-                addView(notesText().apply { text = rendered }, LinearLayout.LayoutParams(-1, -2))
+                val targetView = notesText()
+                addView(targetView, LinearLayout.LayoutParams(-1, -2))
+                activity.meguviz.bindPrecomputedOrDirectText(
+                    targetView,
+                    "release-notes/${sectionIndex++}",
+                    rendered,
+                    executor,
+                )
                 return@forEach
             }
             addView(TableLayout(activity).apply {

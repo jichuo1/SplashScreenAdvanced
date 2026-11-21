@@ -38,10 +38,8 @@
     <string name="enable_log_tips">啟用日誌 24 小時後自動關閉</string>
     <string name="hide_icon">隱藏桌面圖示</string>
     <string name="blur">模糊效果</string>
-    <string name="blur_miuix_only">模糊效果僅用於 MIUI 風格，Material You 使用色調表面</string>
     <string name="ui_style">介面風格</string>
     <string name="ui_style_tips">MIUI 風格保留超橢圓、按壓縮放與頂部模糊；Material You 跟隨桌布取色，並使用圓角、漣漪與系統捲動效果。</string>
-    <string name="ui_style_miuix">MIUI</string>
     <string name="ui_style_material_you">Material You</string>
     <string name="app_language">語言</string>
     <string name="language_follow_system">跟隨系統</string>

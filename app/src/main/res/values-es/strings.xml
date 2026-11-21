@@ -38,10 +38,8 @@
     <string name="enable_log_tips">El registro se desactiva automáticamente después de 24 horas</string>
     <string name="hide_icon">Ocultar icono del launcher</string>
     <string name="blur">Efecto de desenfoque</string>
-    <string name="blur_miuix_only">El desenfoque solo está disponible en el estilo MIUI; Material You usa superficies tonales</string>
     <string name="ui_style">Estilo de interfaz</string>
     <string name="ui_style_tips">El estilo MIUI mantiene formas hiperelípticas, escala al presionar y desenfoque superior; Material You sigue los colores del fondo de pantalla con esquinas redondeadas, efecto ripple y desplazamiento del sistema.</string>
-    <string name="ui_style_miuix">MIUI</string>
     <string name="ui_style_material_you">Material You</string>
     <string name="app_language">Idioma</string>
     <string name="language_follow_system">Seguir el sistema</string>

@@ -18,6 +18,7 @@ import androidx.core.graphics.drawable.toDrawable
 import com.SplashScreenAdvanced.xposedmodule.data.preference.Preferences
 import com.SplashScreenAdvanced.xposedmodule.hook.SystemUIHooker
 import com.SplashScreenAdvanced.xposedmodule.hook.base.BaseHookHandler
+import com.SplashScreenAdvanced.xposedmodule.hook.base.HookParam
 import com.SplashScreenAdvanced.xposedmodule.hook.systemui.GenerateHookHandler.currentActivityInfo
 import com.SplashScreenAdvanced.xposedmodule.hook.systemui.GenerateHookHandler.currentApplicationInfo
 import com.SplashScreenAdvanced.xposedmodule.hook.systemui.GenerateHookHandler.currentComponentName
@@ -61,7 +62,26 @@ object IconHookHandler : BaseHookHandler() {
         var drawable: Drawable? = null
         var sourceTag = "host"
         var hidden = false
+        var hostCustomSplashIcon = false
+        var rawAppIconGuaranteed = false
         var steeredTmpAttrs: Any? = null
+    }
+
+    private inline fun <reified T> HookParam.firstArgOfType(): T? {
+        val count = argCount
+        for (i in 0 until count) {
+            val value = argOrNull(i)
+            if (value is T) return value
+        }
+        return null
+    }
+
+    private inline fun HookParam.firstArgIndex(predicate: (Any?) -> Boolean): Int {
+        val count = argCount
+        for (i in 0 until count) {
+            if (predicate(argOrNull(i))) return i
+        }
+        return -1
     }
 
     private val state get() = GenerateHookHandler.currentSession?.icon
@@ -188,10 +208,12 @@ object IconHookHandler : BaseHookHandler() {
                         currentPackageName !in prefs.get(Preferences.AppList.DEFAULT_STYLE_LIST)
                     else
                         currentPackageName in prefs.get(Preferences.AppList.DEFAULT_STYLE_LIST)
-            if (isDefaultStyle) {
-                val attrs = args.getOrNull(1) ?: return@addAfterHook
+            val attrs = argOrNull(1)
+            if (isDefaultStyle && attrs != null) {
                 ReflectCache.setField(attrs, "mSplashScreenIcon", null)
             }
+            state?.hostCustomSplashIcon = !isDefaultStyle && attrs != null &&
+                ReflectCache.getField<Any>(attrs, "mSplashScreenIcon") != null
             printLog { "getWindowAttrs():${if (isDefaultStyle) "" else " not"} ignore set icon" }
         }
 
@@ -216,10 +238,11 @@ object IconHookHandler : BaseHookHandler() {
                 state?.steeredTmpAttrs = null
             }
 
-            val iconIndex = args.indexOfFirst { it is Drawable }
+            val iconIndex = firstArgIndex { it is Drawable }
+            val passedIcon = if (iconIndex >= 0) argOrNull(iconIndex) as? Drawable else null
             val fullIcon = currentIconDrawable as? AdaptiveIconDrawable
             if (iconIndex >= 0 && fullIcon != null &&
-                !prefs.get(Preferences.Icon.ICON_FOREGROUND_ONLY) && args[iconIndex] === fullIcon.foreground
+                !prefs.get(Preferences.Icon.ICON_FOREGROUND_ONLY) && passedIcon === fullIcon.foreground
             ) {
                 // 宿主误判背景为简单色而只传入前景层, 换回完整图标并还原图标尺寸
                 args(iconIndex).set(fullIcon)
@@ -229,9 +252,9 @@ object IconHookHandler : BaseHookHandler() {
                         ?.let { ReflectCache.setField(builder, "mFinalIconSize", it) }
                 }
                 printLog { "createIconDrawable(): foreground-only icon swapped back to full adaptive icon" }
-            } else if (iconIndex >= 0 && args[iconIndex] !== currentIconDrawable) {
+            } else if (passedIcon != null && passedIcon !== currentIconDrawable) {
                 printLog { "createIconDrawable(): icon not processed upstream, fallback processing" }
-                args(iconIndex).set(processIconDrawable(args[iconIndex] as Drawable))
+                args(iconIndex).set(processIconDrawable(passedIcon))
             }
             if (currentUseBigHyperOSLagerIcon == true) {
                 val size = ReflectCache.getField<Int>(instance!!, "mFinalIconSize") ?: 0
@@ -374,25 +397,25 @@ object IconHookHandler : BaseHookHandler() {
         SystemUIHooker.Members.normalizeAndWrapToAdaptiveIcon.addBeforeHook {
             if (GenerateHookHandler.isHooking) {
                 printLog { "normalizeAndWrapToAdaptiveIcon(): avoid shrink icon by system ui" }
-                val boolShrinkNonAdaptiveIconsIndex = args.indexOfFirst { it is Boolean }
+                val boolShrinkNonAdaptiveIconsIndex = firstArgIndex { it is Boolean }
                 if (boolShrinkNonAdaptiveIconsIndex != -1) {
                     args(boolShrinkNonAdaptiveIconsIndex).set(false)
                 } else {
                     // 经 ReflectCache 解析 (按运行时类缓存, 含父类查找), 避免每次启动重复扫描。
                     // ROM 签名差异可能让 Drawable/FloatArray 入参缺失 —— 安全查找, 缺则放弃替换
+                    val oriDrawable = firstArgOfType<Drawable>()
+                    val outScale = firstArgOfType<FloatArray>()
                     val normalizer = ReflectCache.invokeMethod<Any>(instance!!, "getNormalizer")
                     val scale = normalizer?.let {
                         ReflectCache.invokeMethod<Float>(
                             it,
                             "getScale",
-                            args.firstOrNull { arg -> arg is Drawable },
-                            args.firstOrNull { arg -> arg is RectF },
+                            oriDrawable,
+                            firstArgOfType<RectF>(),
                             null,
                             null
                         )
                     } ?: 0.92f
-                    val outScale = args.firstOrNull { it is FloatArray } as? FloatArray
-                    val oriDrawable = args.firstOrNull { it is Drawable } as? Drawable
                     if (outScale == null || oriDrawable == null) return@addBeforeHook
                     outScale[0] = scale
                     val returnType = SystemUIHooker.Members.normalizeAndWrapToAdaptiveIcon.returnType
@@ -409,7 +432,7 @@ object IconHookHandler : BaseHookHandler() {
             // 通知图标 / Recents / QS 同样使用此入口，只允许当前同步 splash 会话替换尺寸。
             if (!GenerateHookHandler.isHooking) return@addBeforeHook
 
-            (args(0).any() as? Drawable)?.let { drawable ->
+            (argOrNull(0) as? Drawable)?.let { drawable ->
                 printLog { "createIconBitmap_BaseIconFactory(): avoid shrink icon by system ui" }
                 result = drawable.drawable2Bitmap(getIconSize(drawable))
             }
@@ -466,18 +489,20 @@ object IconHookHandler : BaseHookHandler() {
             // 图标处理的末位兜底 (构造签名: (Drawable, int, int, boolean, Handler)):
             // getIcon/createIconDrawable 均失效时(如 IconProvider 链路在 ROM 上整体变更),
             // 此处拿到的仍是未处理的原始图标。实例身份判定, 上游已处理则跳过
-            val icon = args.getOrNull(0) as? Drawable ?: return@addBeforeHook
+            val icon = argOrNull(0) as? Drawable ?: return@addBeforeHook
+            var effectiveIcon = icon
             if (icon !== currentIconDrawable) {
                 printLog { "ImmobileIconDrawable(): icon not processed upstream, fallback processing" }
-                args(0).set(processIconDrawable(icon))
+                effectiveIcon = processIconDrawable(icon)
+                args(0).set(effectiveIcon)
             }
 
             if (prefs.get(Preferences.Icon.ENHANCE_LEVEL) > 0 && state?.hidden != true) {
-                if (args.size >= 4 && args[3] == false) args(3).set(true)
+                if (argCount >= 4 && argOrNull(3) == false) args(3).set(true)
 
                 // 宿主可能复用同一个源实例；独占副本避免并发的 A/B 启动覆盖彼此归属。
                 // 无法复制时只保留地基修复，禁止把不确定来源交给后台增强。
-                (args[0] as? Drawable)?.copyForRendering()?.let {
+                effectiveIcon.copyForRendering()?.let {
                     args(0).set(it)
                     pendingEnhanceTargets[it] = currentEnhanceTarget()
                 }
@@ -495,9 +520,9 @@ object IconHookHandler : BaseHookHandler() {
             prefs.get(Preferences.Icon.ENHANCE_LEVEL) > 0
         }) {
             // 签名: preDrawIcon(Drawable, int size)
-            if (args.size < 2) return@addBeforeHook
-            val src = args[0] as? Drawable ?: return@addBeforeHook
-            val targetSize = args[1] as? Int ?: return@addBeforeHook
+            if (argCount < 2) return@addBeforeHook
+            val src = argOrNull(0) as? Drawable ?: return@addBeforeHook
+            val targetSize = argOrNull(1) as? Int ?: return@addBeforeHook
             if (targetSize <= 0) return@addBeforeHook
 
             // 取不到归属说明这次栅格化不是本次启动遮罩产生的, 直接放行
@@ -511,7 +536,12 @@ object IconHookHandler : BaseHookHandler() {
             val enhanced = (if (target.allowOfflineCache) {
                 appContext?.let { ctx -> IconCacheClient.fetch(ctx, pkg, targetSize, sourceDir) }
             } else null)
-                ?: IconEnhanceEngine.enhance(src = src, targetSize = targetSize, cacheKey = target.cacheKey)
+                ?: IconEnhanceEngine.enhance(
+                    src = src,
+                    targetSize = targetSize,
+                    cacheKey = target.cacheKey,
+                    resources = appContext?.resources,
+                )
 
             enhanced?.let {
                 args(0).set(it)
@@ -539,6 +569,7 @@ object IconHookHandler : BaseHookHandler() {
         cacheKey = "$currentPackageName|$currentComponentName|${currentApplicationInfo?.sourceDir}|$currentIconSourceTag",
         pkg = currentPackageName,
         sourceDir = currentApplicationInfo?.sourceDir,
+        allowOfflineCache = state?.rawAppIconGuaranteed == true,
     )
 
     /**
@@ -570,6 +601,7 @@ object IconHookHandler : BaseHookHandler() {
         if (isHideSplashScreenIcon) {
             printLog { "getIcon(): draw TRANSPARENT icon" }
             renderState.hidden = true
+            renderState.rawAppIconGuaranteed = false
             renderState.sourceTag = "hidden"
             renderState.shrink = false
             renderState.largeIcon = null
@@ -579,10 +611,16 @@ object IconHookHandler : BaseHookHandler() {
 
         // 检索图标优先级: 使用小米大图标 -> 使用图标包 -> 替换获取图标方式 -> 原始图标
         var sourceTag = "large"
+        var usedRawAppIcon = false
         val sourceDrawable = getHyperOSLargeIcon()
             ?: getIconFromIconPack()?.also { sourceTag = "pack:${prefs.get(Preferences.Icon.ICON_PACK_PACKAGE_NAME)}" }
-            ?: replaceWayOfGetIcons()?.also { sourceTag = "replace" }
-            ?: oriDrawable.also { sourceTag = "host" }
+            ?: replaceWayOfGetIcons { usedRawAppIcon = it }?.also { sourceTag = "replace" }
+            ?: oriDrawable.also {
+                sourceTag = "host"
+                usedRawAppIcon = !renderState.hostCustomSplashIcon &&
+                    (!isHyperOS || !miuiIcons.isSupportMIUIModeIcon) &&
+                    isStandardActivityOrAppIcon()
+            }
 
         // 判断是否需要缩小图标
         when (shrinkIconType) {
@@ -595,9 +633,12 @@ object IconHookHandler : BaseHookHandler() {
         printLog { "getIcon(): currentIsNeedShrinkIcon: $currentIsNeedShrinkIcon" }
 
         // 分层图标仅显示前景层
+        val foregroundOnly = prefs.get(Preferences.Icon.ICON_FOREGROUND_ONLY) && sourceDrawable is AdaptiveIconDrawable
+        var foregroundOnlyApplied = false
         val iconDrawable =
-            if (prefs.get(Preferences.Icon.ICON_FOREGROUND_ONLY) && sourceDrawable is AdaptiveIconDrawable) {
+            if (foregroundOnly) {
                 sourceDrawable.foreground?.let {
+                    foregroundOnlyApplied = true
                     sourceTag += "|fg"
                     AdaptiveForegroundLayerDrawable(it)
                 } ?: sourceDrawable
@@ -606,6 +647,7 @@ object IconHookHandler : BaseHookHandler() {
             }
         currentIconSourceTag = sourceTag
         renderState.hidden = false
+        renderState.rawAppIconGuaranteed = usedRawAppIcon && !foregroundOnlyApplied
 
         // 获取图标颜色: 仅当背景颜色取自图标时进行
         if (prefs.get(Preferences.Background.CHANG_BG_COLOR_TYPE) == ChangeBGColorTypes.FromIcon.ordinal) {
@@ -706,7 +748,7 @@ object IconHookHandler : BaseHookHandler() {
      *
      * 使用 Context.packageManager.getApplicationIcon() 的方式获取图标
      */
-    private fun replaceWayOfGetIcons(): Drawable? {
+    private inline fun replaceWayOfGetIcons(onRawAppIcon: (Boolean) -> Unit): Drawable? {
         if (!prefs.get(Preferences.Icon.ENABLE_REPLACE_ICON)) return null
 
         printLog { "getIcon(): replace way of getting icon" }
@@ -721,26 +763,58 @@ object IconHookHandler : BaseHookHandler() {
 
         return when {
             // 0、应用内主动更换的图标
-            isSwitchedAliasIcon -> runCatching { launchedInfo.loadIcon(pm) }.getOrNull() ?: getActivityIconOrApp(pm)
+            isSwitchedAliasIcon -> {
+                val aliasIcon = runCatching { launchedInfo.loadIcon(pm) }.getOrNull()
+                if (aliasIcon != null) {
+                    onRawAppIcon(false)
+                    aliasIcon
+                } else {
+                    onRawAppIcon(isStandardActivityOrAppIcon())
+                    getActivityIconOrApp(pm)
+                }
+            }
 
             // 1、处理电话拨号界面（正常情况下已被阶段 0 覆盖）
-            currentPackageName == "com.android.contacts" && currentComponentName.isNotEmpty() -> getActivityIconOrApp(pm)
+            currentPackageName == "com.android.contacts" && currentComponentName.isNotEmpty() -> {
+                onRawAppIcon(isStandardActivityOrAppIcon())
+                getActivityIconOrApp(pm)
+            }
 
             // 2、在 HyperOS 上尝试获取完美图标
-            isHyperOS && miuiIcons.isSupportMIUIModeIcon -> miuiIcons.getFancyIconDrawable(
-                currentPackageName,
-                currentApplicationInfo?.uid?.let { it / 100000 } ?: appUserId,
-                currentApplicationInfo,
-                currentComponentName
-            )
+            isHyperOS && miuiIcons.isSupportMIUIModeIcon -> {
+                onRawAppIcon(false)
+                miuiIcons.getFancyIconDrawable(
+                    currentPackageName,
+                    currentApplicationInfo?.uid?.let { it / 100000 } ?: appUserId,
+                    currentApplicationInfo,
+                    currentComponentName
+                )
+            }
 
             // 3、LauncherActivityInfo.getIcon(0) 取主题图标 (Flyme 等主题在 PM 层生效的 ROM 有效,
             //    无主题机制的 ROM 返回等价原图标), 失败时回退到 ComponentName/Application 图标
-            else -> miuiIcons.getThemedIconViaLauncherApps(
-                currentPackageName,
-                currentApplicationInfo?.uid?.let { it / 100000 } ?: appUserId
-            ) ?: getActivityIconOrApp(pm)
+            else -> {
+                val themed = miuiIcons.getThemedIconViaLauncherApps(
+                    currentPackageName,
+                    currentApplicationInfo?.uid?.let { it / 100000 } ?: appUserId
+                )
+                if (themed != null) {
+                    val isFlyme = android.os.Build.BRAND.contains("flyme", ignoreCase = true) ||
+                        android.os.Build.DISPLAY.contains("flyme", ignoreCase = true)
+                    onRawAppIcon(!isHyperOS && !isFlyme && isStandardActivityOrAppIcon())
+                    themed
+                } else {
+                    onRawAppIcon(isStandardActivityOrAppIcon())
+                    getActivityIconOrApp(pm)
+                }
+            }
         }
+    }
+
+    private fun isStandardActivityOrAppIcon(): Boolean {
+        val actIcon = currentActivityInfo?.icon ?: 0
+        val appIcon = currentApplicationInfo?.icon ?: 0
+        return actIcon == 0 || actIcon == appIcon
     }
 
     /**

@@ -4,11 +4,11 @@ import android.app.Application
 import android.content.Context
 import android.content.pm.ActivityInfo
 import android.content.pm.ComponentInfo
-import androidx.annotation.Keep
-import com.SplashScreenAdvanced.xposedmodule.hook.SystemUIHooker.init
-import com.SplashScreenAdvanced.xposedmodule.hook.SystemUIHooker.onHook
-import com.SplashScreenAdvanced.xposedmodule.hook.base.HookManager
+import android.graphics.drawable.Drawable
 import com.SplashScreenAdvanced.xposedmodule.data.Scope
+import com.SplashScreenAdvanced.xposedmodule.hook.SystemUIHooker.init
+import com.SplashScreenAdvanced.xposedmodule.hook.base.HookManager
+import com.SplashScreenAdvanced.xposedmodule.hook.modern.MeguvizHookRuntime
 import com.SplashScreenAdvanced.xposedmodule.hook.systemui.BgHookHandler
 import com.SplashScreenAdvanced.xposedmodule.hook.systemui.BottomHookHandler
 import com.SplashScreenAdvanced.xposedmodule.hook.systemui.GenerateHookHandler
@@ -22,14 +22,15 @@ import com.SplashScreenAdvanced.xposedmodule.hook.utils.HostDexLookup
 import com.SplashScreenAdvanced.xposedmodule.hook.utils.classOf
 import com.SplashScreenAdvanced.xposedmodule.hook.utils.findConstructor
 import com.SplashScreenAdvanced.xposedmodule.hook.utils.findMethod
-import com.SplashScreenAdvanced.xposedmodule.hook.utils.makeAccessible
 import com.SplashScreenAdvanced.xposedmodule.hook.utils.toClass
 import com.SplashScreenAdvanced.xposedmodule.hook.utils.toClassOrNull
+import com.SplashScreenAdvanced.xposedmodule.hook.utils.withMemberLookupBatch
 import com.SplashScreenAdvanced.xposedmodule.utils.DeviceUtils
 import com.SplashScreenAdvanced.xposedmodule.utils.DeviceUtils.isColorOS
 import com.SplashScreenAdvanced.xposedmodule.utils.DeviceUtils.isHyperOS
 import com.SplashScreenAdvanced.xposedmodule.utils.XMLog
 import io.github.libxposed.api.XposedModule
+import java.lang.reflect.Executable
 import java.util.concurrent.atomic.AtomicBoolean
 
 /**
@@ -43,6 +44,9 @@ object SystemUIHooker {
     lateinit var classLoader: ClassLoader
         private set
 
+    lateinit var runtime: MeguvizHookRuntime
+        private set
+
     /** 宿主（SystemUI）Application 的 Context */
     @Volatile
     var appContext: Context? = null
@@ -51,13 +55,17 @@ object SystemUIHooker {
     /** 当前用户 ID */
     val appUserId: Int = android.os.Process.myUid() / 100000
 
-    @Keep
     object Members {
-        // 宿主类在进程内恒定, 这里解析一次复用。
-        // 原先每个成员各自 toClassOrNull 一遍, SplashscreenContentDrawer 被查了 5 次、
-        // BaseIconFactory 2 次, 而 A14 的 Builder 回退每次都要先吃一个 ClassNotFoundException——
-        // 这些都发生在 SystemUI attachBaseContext 的启动关键路径上。
-        // 注意: 必须声明在下面各 HookManager 之前, 对象初始化按声明顺序执行
+        private val registry = mutableListOf<HookManager>()
+
+        internal val allHooks: List<HookManager> get() = registry
+
+        private fun registered(
+            name: String,
+            createCondition: Boolean = true,
+            block: () -> Executable?,
+        ): HookManager = HookManager(createCondition, name, block).also { registry += it }
+
         private val splashscreenContentDrawerClass by lazy {
             HostDexLookup.findClass(
                 "com.android.wm.shell.startingsurface.SplashscreenContentDrawer",
@@ -76,7 +84,7 @@ object SystemUIHooker {
                         "$it\$StartingWindowViewBuilder",
                         "$it\$SplashViewBuilder",
                     )
-                } ?: emptyArray<String>()),
+                } ?: emptyArray()),
                 query = DexHostQueries.startingWindowViewBuilder(outerName),
             )
         }
@@ -95,10 +103,8 @@ object SystemUIHooker {
             )
         }
 
-        val makeSplashScreenContentView = HookManager {
+        val makeSplashScreenContentView = registered("makeSplashScreenContentView") {
             splashscreenContentDrawerClass?.let { owner ->
-                // 优先匹配参数含 ActivityInfo/StartingWindowInfo 的重载:
-                // ROM 若加了同名重载, 无条件取首个同名方法可能钩到错误签名
                 owner.findMethod {
                     name = "makeSplashScreenContentView"
                     parameters { types ->
@@ -109,108 +115,60 @@ object SystemUIHooker {
                 } ?: owner.findMethod { name = "makeSplashScreenContentView" }
             }
         }
-        val getWindowAttrs = HookManager {
-            splashscreenContentDrawerClass
-                ?.findMethod {
-                    name = "getWindowAttrs"
-                    parameterCount = 2
-                }
+        val getWindowAttrs = registered("getWindowAttrs") {
+            splashscreenContentDrawerClass?.findMethod {
+                name = "getWindowAttrs"
+                parameterCount = 2
+            }
         }
-        val getBGColorFromCache = HookManager {
-            splashscreenContentDrawerClass
-                ?.findMethod {
-                    name = "getBGColorFromCache"
-                    parameterCount = 2
-                }
+        val getBGColorFromCache = registered("getBGColorFromCache") {
+            splashscreenContentDrawerClass?.findMethod {
+                name = "getBGColorFromCache"
+                parameterCount = 2
+            }
         }
-        val startingWindowViewBuilderConstructor = HookManager {
-            startingWindowViewBuilderClass
-                ?.findConstructor { parameterCount { it >= 2 } }
+        val startingWindowViewBuilderConstructor = registered("startingWindowViewBuilderConstructor") {
+            startingWindowViewBuilderClass?.findConstructor { parameterCount { it >= 2 } }
         }
-        val createIconDrawable = HookManager {
-            startingWindowViewBuilderClass
-                ?.findMethod { name = "createIconDrawable" }
+        val createIconDrawable = registered("createIconDrawable") {
+            startingWindowViewBuilderClass?.findMethod { name = "createIconDrawable" }
         }
-        /**
-         * 强制样式落到最终决策点
-         *
-         * 部分三方 ROM (如 AfterlifeOS) 会把 AOSP 主线的 splash 改动 backport 回来: 在其
-         * makeSplashScreenContentView() 中按 canUseIcon() 把 suggestType 重映射为
-         * SOLID_COLOR, 而 SplashViewBuilder.build() 见到 SOLID_COLOR 会把 mFinalIconSize
-         * 直接置 0 —— 于是"强制开启启动遮罩"只剩纯色、拿不到图标。
-         *
-         * chooseStyle() 写入的 mSuggestType 是 build() 唯一的判断依据, 改写它即可绕过上游
-         * 全部重映射。该方法在 AOSP 14 原生同样存在, 所以这里不做 ROM 区分。
-         */
-        val chooseStyle_SplashViewBuilder = HookManager {
-            startingWindowViewBuilderClass
-                ?.findMethod {
-                    name = "chooseStyle"
-                }
+        val chooseStyle_SplashViewBuilder = registered("chooseStyle_SplashViewBuilder") {
+            startingWindowViewBuilderClass?.findMethod { name = "chooseStyle" }
         }
-        /**
-         * chooseStyle 缺失 ROM (如 OneUI 8.5 实测未解析) 的兜底落点:
-         * builder 的 build() 前直接写 suggestType 字段, 见 GenerateHookHandler
-         */
-        val build_StartingWindowViewBuilder = HookManager {
-            startingWindowViewBuilderClass
-                ?.findMethod {
-                    name = "build"
-                }
+        val build_StartingWindowViewBuilder = registered("build_StartingWindowViewBuilder") {
+            startingWindowViewBuilderClass?.findMethod { name = "build" }
         }
-        /** 消除 ROM 的 suggestType → splashType 降级分支; AOSP 14 无此方法, 解析为 null 即不安装 */
-        val canUseIcon_SplashscreenContentDrawer = HookManager {
-            splashscreenContentDrawerClass
-                ?.findMethod {
-                    name = "canUseIcon"
-                    parameterCount = 1
-                }
+        val canUseIcon_SplashscreenContentDrawer = registered("canUseIcon_SplashscreenContentDrawer") {
+            splashscreenContentDrawerClass?.findMethod {
+                name = "canUseIcon"
+                parameterCount = 1
+            }
         }
-        /**
-         * 图标栅格化尺寸修正的落点
-         *
-         * 宿主把 splash 图标先栅格化成 starting_surface_default_icon_size(108dp)、再放大到
-         * starting_surface_icon_size(160dp) 绘制(1.48x 位图放大), 且高密度设备上 loadInDetail
-         * 恒为 false(SplashscreenContentDrawer$HighResIconProvider 的 currentDpi < DENSITY_XHIGH
-         * 判定) —— 这是图标模糊的直接原因, 好在图标源本身通常够清晰(如 108dp@xxxhdpi = 432px
-         * 对 160dp@420dpi = 420px)。
-         *
-         * 该类是 adaptive / 非 adaptive / 自带 splash icon 三条分支的唯一汇合点, 构造签名为
-         * (Drawable, int srcIconSize, int iconSize, boolean loadInDetail, Handler preDrawHandler)。
-         */
-        val immobileIconDrawableConstructor = HookManager {
+        val immobileIconDrawableConstructor = registered("immobileIconDrawableConstructor") {
             HostDexLookup.findClass(
-                "com.android.wm.shell.startingsurface.SplashscreenIconDrawableFactory\$ImmobileIconDrawable",
+                $$"com.android.wm.shell.startingsurface.SplashscreenIconDrawableFactory$ImmobileIconDrawable",
                 query = DexHostQueries.immobileIconDrawable,
             )?.findConstructor()
         }
-
-        /**
-         * 图标栅格化的实际执行点
-         *
-         * 宿主在构造 [ImmobileIconDrawable] 时只是 `preDrawHandler.post(() -> preDrawIcon(...))`,
-         * 真正的"把 drawable 画成位图"发生在这里、且**不在主线程**。因此画质增强挂在这里比挂在
-         * 构造器上更合适: 构造器处于 `makeSplashScreenContentView` 的同步区间, 在那做 12~40ms 的
-         * 重采样会直接推迟启动遮罩的出现; 而此刻拿到的 size 也正是最终绘制尺寸。
-         */
-        val preDrawIcon_ImmobileIconDrawable = HookManager {
+        val preDrawIcon_ImmobileIconDrawable = registered("preDrawIcon_ImmobileIconDrawable") {
             HostDexLookup.findClass(
-                "com.android.wm.shell.startingsurface.SplashscreenIconDrawableFactory\$ImmobileIconDrawable",
+                $$"com.android.wm.shell.startingsurface.SplashscreenIconDrawableFactory$ImmobileIconDrawable",
                 query = DexHostQueries.immobileIconDrawable,
             )?.findMethod {
                 name = "preDrawIcon"
                 parameterCount { it >= 2 }
             }
         }
-        val iconColor_constructor = HookManager {
+        val iconColor_constructor = registered("iconColor_constructor") {
             val outerName = splashscreenContentDrawerClass?.name
             HostDexLookup.findClass(
                 $$"com.android.wm.shell.startingsurface.SplashscreenContentDrawer$ColorCache$IconColor",
-                *(outerName?.let { arrayOf("$it\$ColorCache\$IconColor") } ?: emptyArray<String>()),
+                *(outerName?.let { arrayOf("$it\$ColorCache\$IconColor") } ?: emptyArray()),
                 query = DexHostQueries.iconColor(outerName),
             )?.findConstructor()
         }
-        val getIcon_IconProvider = HookManager(!isColorOS) {
+        val getIcon_IconProvider = registered("getIcon_IconProvider", !isColorOS) {
             HostDexLookup.findClass(
                 "com.android.launcher3.icons.IconProvider",
                 query = DexHostQueries.iconProvider,
@@ -220,34 +178,30 @@ object SystemUIHooker {
                     parameterCount = 2
                     parameters { types ->
                         Integer.TYPE in types &&
-                                (classOf<ActivityInfo>() in types || classOf<ComponentInfo>() in types)
+                            (classOf<ActivityInfo>() in types || classOf<ComponentInfo>() in types)
                     }
                 } ?: owner.findMethod {
-                    // 签名细筛落空时的二级匹配: IconProvider 内所有 getIcon 重载返回的都是
-                    // 应用图标 Drawable, 回调里 result as Drawable 失败会被 HookManager 隔离
                     name = "getIcon"
                     parameterCount = 2
                     parameters { types -> Integer.TYPE in types }
                 }
             }
         }
-        val normalizeAndWrapToAdaptiveIcon = HookManager {
-            baseIconFactoryClass?.findMethod {
-                name = "normalizeAndWrapToAdaptiveIcon"
-            }
+        val normalizeAndWrapToAdaptiveIcon = registered("normalizeAndWrapToAdaptiveIcon") {
+            baseIconFactoryClass?.findMethod { name = "normalizeAndWrapToAdaptiveIcon" }
         }
-        val createIconBitmap_BaseIconFactory = HookManager {
+        val createIconBitmap_BaseIconFactory = registered("createIconBitmap_BaseIconFactory") {
             baseIconFactoryClass?.findMethod {
                 name = "createIconBitmap"
-                parameters(android.graphics.drawable.Drawable::class, Float::class, Int::class)
+                parameters(Drawable::class, Float::class, Int::class)
             }
         }
-        val build_SplashScreenViewBuilder = HookManager {
+        val build_SplashScreenViewBuilder = registered("build_SplashScreenViewBuilder") {
             $$"android.window.SplashScreenView$Builder".toClassOrNull(loader = classLoader)?.findMethod {
                 name = "build"
             }
         }
-        val removeStartingWindow = HookManager {
+        val removeStartingWindow = registered("removeStartingWindow") {
             HostDexLookup.findClass(
                 "com.android.wm.shell.ShellTaskOrganizer",
                 query = DexHostQueries.shellTaskOrganizer,
@@ -255,33 +209,21 @@ object SystemUIHooker {
                 name = "removeStartingWindow"
             }
         }
-
-        /**
-         * 启动 surface 层直接涂色点 (OneUI 8.5 实测存在):
-         * makeSplashScreenContentView 在 builder.build() 之前就用 drawThemeBGColor()
-         * 把主题色画到 startingSurface 上, 只改 Builder.mBackgroundColor 够不到这一层
-         */
-        val drawThemeBGColor = HookManager {
-            splashscreenContentDrawerClass
-                ?.findMethod {
-                    name = "drawThemeBGColor"
-                    parameterCount = 2
-                }
+        val drawThemeBGColor = registered("drawThemeBGColor") {
+            splashscreenContentDrawerClass?.findMethod {
+                name = "drawThemeBGColor"
+                parameterCount = 2
+            }
         }
-        /**
-         * 任务级背景色查询点 (转场/windowless 路径在 view 挂上前先给 surface 涂该色):
-         * AOSP 为 SplashscreenWindowCreator.estimateTaskBackgroundColor(TaskInfo)
-         */
-        val estimateTaskBackgroundColor = HookManager {
+        val estimateTaskBackgroundColor = registered("estimateTaskBackgroundColor") {
             sequenceOf(
                 "com.android.wm.shell.startingsurface.SplashscreenWindowCreator",
                 "com.android.wm.shell.startingsurface.AbsSplashWindowCreator",
             ).firstNotNullOfOrNull { className ->
-                className.toClassOrNull(loader = classLoader)
-                    ?.findMethod {
-                        name = "estimateTaskBackgroundColor"
-                        parameterCount = 1
-                    }
+                className.toClassOrNull(loader = classLoader)?.findMethod {
+                    name = "estimateTaskBackgroundColor"
+                    parameterCount = 1
+                }
             } ?: HostDexLookup.findClass(
                 "estimateTaskBackgroundColor",
                 query = DexHostQueries.estimateTaskBackgroundColor,
@@ -290,8 +232,7 @@ object SystemUIHooker {
                 parameterCount = 1
             }
         }
-        /** OneUI 8.5 的对应实现: StartingWindowController$StartingSurfaceImpl.getBackgroundColor(TaskInfo) */
-        val getBackgroundColor_StartingSurface = HookManager {
+        val getBackgroundColor_StartingSurface = registered("getBackgroundColor_StartingSurface") {
             $$"com.android.wm.shell.startingsurface.StartingWindowController$StartingSurfaceImpl"
                 .toClassOrNull(loader = classLoader)?.findMethod {
                     name = "getBackgroundColor"
@@ -304,16 +245,11 @@ object SystemUIHooker {
                 parameterCount = 1
             }
         }
-        /**
-         * 预加载遮罩复用门 (OneUI 实测存在 SplashscreenContentDrawer$PreloadData):
-         * 预建好的 SplashScreenView 在 hook 静默期 (isHooking=false) 就已构建完成,
-         * 复用它会跳过 makeSplashScreenContentView → 全部定制失效、只剩主题色
-         */
-        val canUseContext_PreloadData = HookManager {
+        val canUseContext_PreloadData = registered("canUseContext_PreloadData") {
             val outerName = splashscreenContentDrawerClass?.name
             HostDexLookup.findClass(
                 $$"com.android.wm.shell.startingsurface.SplashscreenContentDrawer$PreloadData",
-                *(outerName?.let { arrayOf("$it\$PreloadData") } ?: emptyArray<String>()),
+                *(outerName?.let { arrayOf("$it\$PreloadData") } ?: emptyArray()),
                 query = DexHostQueries.preloadData(outerName),
             )?.findMethod {
                 name = "canUseContext"
@@ -322,83 +258,81 @@ object SystemUIHooker {
         }
 
         // Xiaomi
-        val isMiuiHome_TaskSnapshotHelperImpl = HookManager(
-            isHyperOS && HostDexLookup.findClass("android.app.TaskSnapshotHelperImpl") != null
+        val isMiuiHome_TaskSnapshotHelperImpl = registered(
+            "isMiuiHome_TaskSnapshotHelperImpl",
+            isHyperOS && HostDexLookup.findClass("android.app.TaskSnapshotHelperImpl") != null,
         ) {
             HostDexLookup.findClass("android.app.TaskSnapshotHelperImpl")?.findMethod {
                 name = "isMiuiHome"
                 parameters(String::class)
             }
         }
-        val updateForceDarkSplashScreen_ForceDarkHelperStubImpl = HookManager(isHyperOS) {
+        val updateForceDarkSplashScreen_ForceDarkHelperStubImpl = registered(
+            "updateForceDarkSplashScreen_ForceDarkHelperStubImpl",
+            isHyperOS,
+        ) {
             $$"android.window.SplashScreenView$Builder".toClassOrNull(loader = classLoader)?.findMethod {
                 name = "isStaringWindowUnderNightMode"
                 emptyParameters()
-            } ?: "android.view.ForceDarkHelperStubImpl".toClassOrNull(loader = classLoader)
-                ?.findMethod {
-                    name = "updateForceDarkSplashScreen"
-                }
+            } ?: "android.view.ForceDarkHelperStubImpl".toClassOrNull(loader = classLoader)?.findMethod {
+                name = "updateForceDarkSplashScreen"
+            }
         }
 
         // Oplus
-        val setContentViewBackground_OplusShellStartingWindowManager = HookManager(isColorOS) {
-            oplusStartingWindowManagerClass?.findMethod {
-                name = "setContentViewBackground"
-            }
+        val setContentViewBackground_OplusShellStartingWindowManager = registered(
+            "setContentViewBackground_OplusShellStartingWindowManager",
+            isColorOS,
+        ) {
+            oplusStartingWindowManagerClass?.findMethod { name = "setContentViewBackground" }
         }
-        val getIconExt_OplusShellStartingWindowManager = HookManager(isColorOS) {
+        val getIconExt_OplusShellStartingWindowManager = registered(
+            "getIconExt_OplusShellStartingWindowManager",
+            isColorOS,
+        ) {
             oplusStartingWindowManagerClass?.findMethod {
                 name = "getIconExt"
                 parameterCount { it >= 4 }
             }
         }
-        val getWindowAttrsIfPresent_OplusShellStartingWindowManager = HookManager(isColorOS) {
-            oplusStartingWindowManagerClass?.findMethod {
-                name = "getWindowAttrsIfPresent"
-            }
+        val getWindowAttrsIfPresent_OplusShellStartingWindowManager = registered(
+            "getWindowAttrsIfPresent_OplusShellStartingWindowManager",
+            isColorOS,
+        ) {
+            oplusStartingWindowManagerClass?.findMethod { name = "getWindowAttrsIfPresent" }
         }
     }
 
     private val isHooked = AtomicBoolean(false)
 
-    /**
-     * 由外部在 SystemUI 进程加载时调用：注入 [module]/[classLoader]，
-     * Hook `Application#attach`，完成绑定后捕获真实的 SystemUI Application。
-     */
     fun init(module: XposedModule, classLoader: ClassLoader) {
         this.module = module
         this.classLoader = classLoader
+        this.runtime = MeguvizHookRuntime.getOrCreate(module, Scope.SYSTEM_UI, classLoader)
 
-        val attachHook = HookManager {
+        val attachHook = HookManager(name = "Application.attach") {
             "android.app.Application".toClass(loader = classLoader).findMethod {
                 name = "attach"
                 parameters(Context::class)
             }
         }
         attachHook.addAfterHook({ true }) {
-            if (!hasResult) return@addAfterHook // attach 原方法异常时只让宿主自行处理。
+            if (!hasResult) return@addAfterHook
             val application = instance as? Application ?: return@addAfterHook
             if (application.baseContext == null || application.packageName != Scope.SYSTEM_UI) return@addAfterHook
             if (!isHooked.compareAndSet(false, true)) return@addAfterHook
             appContext = application
             XMLog.i { "[SystemUI] captured Application: ${application.javaClass.name}" }
             onHook()
-            // Context 已捕获、功能 Hook 已安装，此 hook 使命完成，自摘除避免后续空转
             attachHook.unhook()
-        }.startHook(module)
+        }.startHook(runtime)
         XMLog.i { "[SystemUI] init: Application.attach ${if (attachHook.member != null) "resolved" else "UNRESOLVED"}" }
     }
 
-    /**
-     * 热重载后由新一代代码调用：复用上一代捕获的宿主 [classLoader] 与 [appContext]，直接重新安装功能 Hook。
-     *
-     * 热重载不会重放 `attach`（宿主 Application 早已创建），因此不能走 [init] 的捕获流程，
-     * 需在 classLoader/Context 就绪后直接执行 [onHook]。[Members] 在新一代为全新单例，
-     * 首次访问时会基于此处设置的 [classLoader] 解析宿主成员。
-     */
     fun reHook(module: XposedModule, classLoader: ClassLoader, appContext: Context?) {
         this.module = module
         this.classLoader = classLoader
+        this.runtime = MeguvizHookRuntime.getOrCreate(module, Scope.SYSTEM_UI, classLoader)
         val application = (appContext as? Application) ?: (appContext?.applicationContext as? Application)
         if (application?.packageName != Scope.SYSTEM_UI) {
             XMLog.w { "[SystemUI] reHook: no verified SystemUI Application" }
@@ -409,15 +343,17 @@ object SystemUIHooker {
         onHook()
     }
 
-    /** 开始 Hook */
     private fun onHook() {
         HostDexLookup.attach(
             classLoader = classLoader,
             cacheDir = appContext?.cacheDir,
             apkPath = appContext?.applicationInfo?.sourceDir,
+            context = appContext,
         )
         try {
-            installHooks()
+            withMemberLookupBatch(classLoader) {
+                installHooks()
+            }
         } finally {
             HostDexLookup.closeBridge()
         }
@@ -431,30 +367,21 @@ object SystemUIHooker {
             BottomHookHandler,
             BgHookHandler,
             XiaomiHookHandler,
-            OplusHookHandler
+            OplusHookHandler,
         )
 
-        // 执行 Hook；toggle 绑定的成员由各自的 bindInstallToggle 自管安装状态，跳过此无条件循环
         var resolvedCount = 0
         val unresolvedNames = mutableListOf<String>()
-        Members.javaClass.declaredFields.forEach { field ->
-            field.makeAccessible()
-            val hookManager = field.get(null)
-
-            if (hookManager is HookManager && !hookManager.isToggleBound) {
-                if (hookManager.member == null) unresolvedNames += field.name else resolvedCount++
-                try {
-                    hookManager.startHook(module)
-                } catch (e: Throwable) {
-                    XMLog.e(e)
-                }
+        Members.allHooks.forEach { hookManager ->
+            if (!hookManager.isToggleBound) {
+                if (hookManager.member == null) unresolvedNames += hookManager.name else resolvedCount++
+                runCatching { hookManager.startHook(runtime) }
+                    .onFailure { XMLog.e(it) }
             }
         }
-        // 非门控：汇报功能 Hook 安装情况，unresolved 多为目标方法在本 ROM 上不存在;
-        // 附成员名便于从日志直接定位是哪一环断了(如 HyperOS 上 IconProvider 链路变更)
         XMLog.i {
-            "[SystemUI] installHooks finished: rom=${DeviceUtils.describeRom()}, resolved=$resolvedCount" +
-                    if (unresolvedNames.isEmpty()) "" else ", unresolved=${unresolvedNames.joinToString()}"
+            "[SystemUI] installHooks finished: backend=${runtime.backendId}, rom=${DeviceUtils.describeRom()}, resolved=$resolvedCount" +
+                if (unresolvedNames.isEmpty()) "" else ", unresolved=${unresolvedNames.joinToString()}"
         }
     }
 }

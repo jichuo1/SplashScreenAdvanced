@@ -153,11 +153,10 @@ android {
         // 关闭 assembleRelease 阶段重复运行的子集任务 lintVitalRelease。
         checkReleaseBuilds = false
         checkDependencies = false
-        // 屏蔽三方库推广自身扩展函数的 UAST 扫描规则与无关的 AppCompat 组件建议。
+        checkTestSources = false
+        ignoreTestSources = true
+        // 屏蔽 AppCompat 组件建议等与纯原生 View 架构无关的规则。
         disable += setOf(
-            "ReplaceWithIntentExtension",
-            "ReplaceWithServiceExtension",
-            "ReplaceWithAndroidVersion",
             "UseSwitchCompatOrMaterialCode",
         )
     }
@@ -166,6 +165,12 @@ android {
         sourceCompatibility = JavaVersion.VERSION_21
         targetCompatibility = JavaVersion.VERSION_21
     }
+}
+
+tasks.matching {
+    it.name.contains("Lint") && (it.name.contains("UnitTest") || it.name.contains("AndroidTest"))
+}.configureEach {
+    enabled = false
 }
 
 /**
@@ -194,32 +199,72 @@ gradle.taskGraph.whenReady {
 kotlin {
     compilerOptions {
         jvmTarget = JvmTarget.fromTarget("21")
+        freeCompilerArgs.addAll(
+            "-Xno-param-assertions",
+            "-Xno-call-assertions",
+            "-Xno-receiver-assertions",
+        )
     }
 }
 
 dependencies {
+    implementation(platform(libs.meguviz.bom))
+    testImplementation(platform(libs.meguviz.bom))
+    androidTestImplementation(platform(libs.meguviz.bom))
+
     implementation(libs.lumen.engine)
     implementation(libs.lumen.motion)
-    implementation(libs.meguviz.ui.core)
+
     implementation(libs.meguviz.android.runtime)
     implementation(libs.meguviz.android.window)
+    implementation(libs.meguviz.android.lifecycle) {
+        exclude(group = "androidx.appcompat")
+    }
+    implementation(libs.meguviz.android.resources.loader)
+
+    implementation(libs.meguviz.ref.core)
+    implementation(libs.meguviz.ref.android)
+    implementation(libs.meguviz.ref.diagnostics)
+
+    implementation(libs.dexmeguviz.android)
+
+    implementation(libs.meguviz.hook.api)
+    implementation(libs.meguviz.hook.core)
+    implementation(libs.meguviz.hook.dsl)
+    implementation(libs.meguviz.hook.ref.bridge)
+    implementation(libs.meguviz.hook.dex.bridge)
+    implementation(libs.meguviz.hook.backend101)
+    implementation(libs.meguviz.hook.backend102)
+
+    implementation(libs.meguviz.ui.core)
+    implementation(libs.meguviz.ui.widgets)
+    implementation(libs.meguviz.ui.plan)
+    implementation(libs.meguviz.ui.text)
+    implementation(libs.meguviz.ui.recycler)
+    implementation(libs.meguviz.ui.layouts)
+    implementation(libs.meguviz.ui.prewarm)
+    implementation(libs.meguviz.ui.frame.shared)
+    implementation(libs.meguviz.ui.ref.bridge)
+    implementation(libs.meguviz.ui.android.bridge)
+
     implementation(libs.meguviz.drawable.core)
     implementation(libs.meguviz.drawable.android)
+    implementation(libs.meguviz.drawable.meguviz.android)
+    implementation(libs.meguviz.drawable.meguviz.ui)
+
+    implementation(libs.mgmem.android)
 
     compileOnly(libs.libxposed.api)
     implementation(libs.libxposed.service)
-    implementation(libs.meguviz.ref.core)
-    implementation(libs.koin.android)
+    implementation(libs.androidx.recyclerview)
     implementation(libs.androidx.palette.ktx)
     implementation(libs.kotlinx.coroutines.android)
     implementation(libs.kotlinx.serialization.json)
-    // BetterAndroid: 只引入 system-extension。ui-extension 的 toPx/toDp 与 Compose 重名,
-    // ui-component 面向 ViewBinding Activity, 都和当前 HyperX Compose 页面不兼容。
-    implementation(libs.betterandroid.system.extension)
-    implementation(libs.dexkit)
     implementation(libs.androidx.profileinstaller)
 
     testImplementation(libs.junit)
+    testImplementation(libs.libxposed.api)
+    testImplementation(libs.meguviz.hook.testing)
     androidTestImplementation(libs.androidx.junit)
     androidTestImplementation(libs.androidx.test.runner)
     androidTestImplementation(libs.androidx.uiautomator)
