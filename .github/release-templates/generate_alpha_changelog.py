@@ -8,7 +8,7 @@ import re
 import subprocess
 from pathlib import Path
 
-from release_context import require_compare_baseline
+from release_context import find_previous_tag, require_compare_baseline
 from release_note_common import (
     escape_markdown_text,
     is_build_maintenance,
@@ -39,22 +39,9 @@ def run_git(repo_root: Path, *args: str, check: bool = True) -> subprocess.Compl
 
 
 def find_previous_alpha(repo_root: Path, commit: str, release_tag: str) -> str | None:
-    result = run_git(
-        repo_root,
-        "tag",
-        "--merged",
-        commit,
-        "--list",
-        "v[0-9]*-alpha.*",
-    )
-    candidates: list[tuple[tuple[int, int, int, int], str]] = []
-    for tag in result.stdout.splitlines():
-        tag = tag.strip()
-        parsed = parse_alpha_tag(tag)
-        if parsed is not None and tag != release_tag:
-            candidates.append((parsed, tag))
-    if candidates:
-        return max(candidates)[1]
+    previous = find_previous_tag(repo_root, commit, release_tag, "alpha")
+    if previous is not None:
+        return previous
     # 区分「首个 Alpha」与「旧标签没跟上重写后的历史」；后者若静默返回 None，
     # 规则版说明会把完整历史当作本次更新内容。
     require_compare_baseline(repo_root, commit, release_tag, "alpha")
@@ -85,8 +72,9 @@ def build_changelog(
             stderr=diff_result.stderr,
         )
     if diff_result.returncode == 0:
+        kind_label = "上一 Alpha" if parse_alpha_tag(previous_alpha) is not None else "上一 Stable"
         return (
-            f"- 与上一 Alpha（`{previous_alpha}`）使用相同目标代码，"
+            f"- 与{kind_label}（`{previous_alpha}`）使用相同目标代码，"
             "本次主要验证构建与发布链路。"
         )
 

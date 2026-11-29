@@ -8,6 +8,7 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
+import generate_alpha_changelog
 import generate_release_notes as notes_module
 import generate_stable_changelog
 from generate_stable_changelog import (
@@ -455,6 +456,78 @@ class GitFixtureTest(unittest.TestCase):
         self.assertIn("v1.0.5", str(raised.exception))
         with self.assertRaises(ValueError):
             generate_stable_changelog.build_changelog(self.root, REPO_URL, "v1.1.0", head)
+
+    def test_alpha_uses_reachable_stable_baseline_over_orphaned_or_older_alpha(self) -> None:
+        # 构造孤儿分支上的旧 Alpha 标签，并在主分支标记更近的可达 Stable v1.1.0，随后再追加一次提交
+        self.git("checkout", "-q", "--orphan", "orphan-alpha")
+        self.commit("重写前的旧历史")
+        self.git("tag", "v1.0.2-alpha.1")
+        self.git("checkout", "-q", "main")
+        self.git("tag", "v1.1.0")
+        self.write("src/App.kt", "fun a() = 3\n")
+        self.commit("fix(ui): 修复发布后首屏闪烁")
+        post_stable_head = self.git("rev-parse", "HEAD").strip()
+
+        dry_run = build_context(
+            self.root, {"user_text_paths": []}, channel="alpha",
+            release_tag="v0.0.0-alpha.0", commit=post_stable_head, fetch_published=False,
+        )
+        self.assertIsNone(dry_run.previous_tag)
+
+        ctx = build_context(
+            self.root, {"user_text_paths": []}, channel="alpha",
+            release_tag="v1.1.1-alpha.1", commit=post_stable_head, fetch_published=False,
+        )
+        self.assertEqual("v1.1.0", ctx.previous_tag)
+        self.assertEqual(["fix(ui): 修复发布后首屏闪烁"], [c.subject for c in ctx.commits])
+        alpha_md = generate_alpha_changelog.build_changelog(
+            self.root, REPO_URL, "v1.1.1-alpha.1", post_stable_head,
+        )
+        self.assertIn("v1.1.0", alpha_md)
+        self.assertIn("修复发布后首屏闪烁", alpha_md)
+        self.assertNotIn("收尾夜间模式", alpha_md)
+
+        # 即便主线早期存在更旧的可达 Alpha，也不得越过更新的可达 v1.1.0
+        self.git("tag", "v1.0.2-alpha.1", "-f", "HEAD~2")
+        ctx_with_old_alpha = build_context(
+            self.root, {"user_text_paths": []}, channel="alpha",
+            release_tag="v1.1.1-alpha.1", commit=post_stable_head, fetch_published=False,
+        )
+        self.assertEqual("v1.1.0", ctx_with_old_alpha.previous_tag)
+
+        # 同周期后续 Alpha 优先对比上一个可达 Alpha
+        self.git("tag", "v1.1.1-alpha.1", post_stable_head)
+        self.write("src/App.kt", "fun a() = 4\n")
+        self.commit("feat(ui): 第二轮预览调整")
+        second_alpha_head = self.git("rev-parse", "HEAD").strip()
+        ctx_second = build_context(
+            self.root, {"user_text_paths": []}, channel="alpha",
+            release_tag="v1.1.1-alpha.2", commit=second_alpha_head, fetch_published=False,
+        )
+        self.assertEqual("v1.1.1-alpha.1", ctx_second.previous_tag)
+        self.assertEqual(["feat(ui): 第二轮预览调整"], [c.subject for c in ctx_second.commits])
+        alpha_second_md = generate_alpha_changelog.build_changelog(
+            self.root, REPO_URL, "v1.1.1-alpha.2", second_alpha_head,
+        )
+        self.assertIn("v1.1.1-alpha.1", alpha_second_md)
+        self.assertNotIn("修复发布后首屏闪烁", alpha_second_md)
+
+    def test_orphaned_alpha_tag_still_fails_when_no_reachable_baseline_exists(self) -> None:
+        self.git("tag", "-d", "v1.0.0")
+        self.git("checkout", "-q", "--orphan", "orphan-history")
+        self.commit("另一段历史的提交")
+        self.git("tag", "v1.0.2-alpha.1")
+        self.git("checkout", "-q", "main")
+        head = self.git("rev-parse", "HEAD").strip()
+        with self.assertRaises(OrphanedReleaseTagsError) as raised:
+            build_context(
+                self.root, {"user_text_paths": []}, channel="alpha",
+                release_tag="v1.1.1-alpha.1", commit=head, fetch_published=False,
+            )
+        self.assertIn("v1.0.2-alpha.1", str(raised.exception))
+        with self.assertRaises(OrphanedReleaseTagsError) as changelog_raised:
+            generate_alpha_changelog.build_changelog(self.root, REPO_URL, "v1.1.1-alpha.1", head)
+        self.assertIn("v1.0.2-alpha.1", str(changelog_raised.exception))
 
 
 class WorkflowSecretContractTest(unittest.TestCase):

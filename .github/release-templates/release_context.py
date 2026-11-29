@@ -78,17 +78,34 @@ def _parse_tag(tag: str, pattern: re.Pattern[str]) -> tuple[int, ...] | None:
     return tuple(int(part) for part in match.groups()) if match else None
 
 
+def _parse_release_key(tag: str) -> tuple[int, int, int, int, int] | None:
+    """统一按 SemVer 比较 Alpha 与 Stable 标签：同版本下 Stable 晚于 Alpha。"""
+    stable = _parse_tag(tag, STABLE_TAG_PATTERN)
+    if stable is not None:
+        return (*stable, 1, 0)
+    alpha = _parse_tag(tag, ALPHA_TAG_PATTERN)
+    if alpha is not None:
+        return (*alpha[:3], 0, alpha[3])
+    return None
+
+
 def find_previous_tag(repo_root: Path, commit: str, release_tag: str, channel: str) -> str | None:
-    """Alpha 对比上一个 Alpha，Stable 对比上一个版本号更小的 Stable。"""
-    pattern = ALPHA_TAG_PATTERN if channel == "alpha" else STABLE_TAG_PATTERN
-    current = _parse_tag(release_tag, pattern)
+    """Alpha 对比更早的最近可达 Alpha 或 Stable 标签；Stable 只对比更早的最近 Stable。"""
+    parser = _parse_release_key if channel == "alpha" else (lambda tag: _parse_tag(tag, STABLE_TAG_PATTERN))
+    current = (
+        _parse_release_key(release_tag)
+        if channel == "alpha" and ALPHA_TAG_PATTERN.fullmatch(release_tag)
+        else _parse_tag(release_tag, STABLE_TAG_PATTERN)
+        if channel == "stable"
+        else None
+    )
     tags = run_git(repo_root, "tag", "--merged", commit, "--list", "v[0-9]*").splitlines()
     candidates = []
     for tag in (tag.strip() for tag in tags):
-        parsed = _parse_tag(tag, pattern)
+        parsed = parser(tag)
         if parsed is None or tag == release_tag:
             continue
-        if channel == "stable" and current is not None and parsed >= current:
+        if current is not None and parsed >= current:
             continue
         candidates.append((parsed, tag))
     return max(candidates)[1] if candidates else None
@@ -99,13 +116,19 @@ class OrphanedReleaseTagsError(ValueError):
 
 
 def orphaned_release_tags(repo_root: Path, commit: str, release_tag: str, channel: str) -> list[str]:
-    """列出仓库里版本号早于本次发布、但不在提交祖先链上的渠道标签。
+    """列出仓库里版本号早于本次发布、但不在提交祖先链上的可达基线候选标签。
 
     历史重写后旧标签仍指向旧提交时会出现这种情况；此时「无基线」会让发布说明
     静默退化为完整历史，必须先由人修正基线，不能放行。
     """
-    pattern = ALPHA_TAG_PATTERN if channel == "alpha" else STABLE_TAG_PATTERN
-    current = _parse_tag(release_tag, pattern)
+    if channel == "alpha":
+        if ALPHA_TAG_PATTERN.fullmatch(release_tag) is None:
+            return []
+        current: tuple[int, ...] | None = _parse_release_key(release_tag)
+        parser = _parse_release_key
+    else:
+        current = _parse_tag(release_tag, STABLE_TAG_PATTERN)
+        parser = lambda tag: _parse_tag(tag, STABLE_TAG_PATTERN)
     if current is None:
         return []
     merged = {
@@ -114,7 +137,7 @@ def orphaned_release_tags(repo_root: Path, commit: str, release_tag: str, channe
     }
     orphans = []
     for tag in (tag.strip() for tag in run_git(repo_root, "tag", "--list", "v[0-9]*").splitlines()):
-        parsed = _parse_tag(tag, pattern)
+        parsed = parser(tag)
         if not tag or tag in merged or tag == release_tag or parsed is None or parsed >= current:
             continue
         orphans.append((parsed, tag))
@@ -126,9 +149,12 @@ def require_compare_baseline(repo_root: Path, commit: str, release_tag: str, cha
     orphans = orphaned_release_tags(repo_root, commit, release_tag, channel)
     if not orphans:
         return
-    channel_name = "Alpha" if channel == "alpha" else "Stable"
+    if channel == "alpha":
+        label = "Alpha 标签" if all(_parse_tag(tag, ALPHA_TAG_PATTERN) is not None for tag in orphans) else "发布标签"
+    else:
+        label = "Stable 标签"
     raise OrphanedReleaseTagsError(
-        f"仓库里存在早于 {release_tag} 的 {channel_name} 标签 {'、'.join(orphans)}，"
+        f"仓库里存在早于 {release_tag} 的 {label} {'、'.join(orphans)}，"
         f"但它们都不是提交 {commit[:12]} 的祖先（历史重写后旧标签仍指向旧提交时会出现这种情况）。"
         "继续生成发布说明会把完整历史当成本次更新内容。请先修正对比基线：把旧标签移到重写后的"
         "对应提交，或删除不再作为基线的旧标签；若确实需要无基线发布，请改用 "
