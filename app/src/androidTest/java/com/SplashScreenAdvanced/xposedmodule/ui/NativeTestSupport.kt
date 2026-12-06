@@ -1,6 +1,7 @@
 package com.SplashScreenAdvanced.xposedmodule.ui
 
 import android.app.LocaleManager
+import android.os.Build
 import android.os.LocaleList
 import android.os.SystemClock
 import androidx.test.platform.app.InstrumentationRegistry
@@ -23,7 +24,9 @@ internal object NativeTestSupport {
                 monitor.getActivitiesInStage(it)
             }.distinct().filterIsInstance<NativeSettingsActivity>().forEach { it.finish() }
             val context = instrumentation.targetContext
-            context.getSystemService(LocaleManager::class.java).applicationLocales = LocaleList.forLanguageTags("en")
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                context.getSystemService(LocaleManager::class.java)?.applicationLocales = LocaleList.forLanguageTags("en")
+            }
             val repo = SplashScreenAdvancedApp.container(context).preferencesRepository
             repo.update(Preferences.Module.AUTO_UPDATE_CHECK, false)
             repo.update(Preferences.Module.SPLIT_VIEW, false)

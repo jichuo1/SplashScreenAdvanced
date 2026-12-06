@@ -15,7 +15,7 @@
 <br>
 
 [![License](https://img.shields.io/github/license/jichuo1/SplashScreenAdvanced?style=flat-square&color=a32d2a)](LICENSE)
-[![Android](https://img.shields.io/badge/Android-14%2B-3DDC84?style=flat-square&logo=android&logoColor=white)](#要求)
+[![Android](https://img.shields.io/badge/Android-12%2B-3DDC84?style=flat-square&logo=android&logoColor=white)](#要求)
 [![libxposed](https://img.shields.io/badge/libxposed-API%20101%2B-6DB33F?style=flat-square&logo=android&logoColor=white)](https://github.com/libxposed)
 [![Kotlin](https://img.shields.io/badge/Kotlin-2.4-7F52FF?style=flat-square&logo=kotlin&logoColor=white)](https://kotlinlang.org)
 [![Release](https://img.shields.io/github/v/release/jichuo1/SplashScreenAdvanced?include_prereleases&style=flat-square&label=release)](https://github.com/jichuo1/SplashScreenAdvanced/releases)
@@ -100,7 +100,7 @@ MIUI / HyperOS 与 ColorOS 走专门分支，其余系统走 AOSP 通用路径�
 
 | 项 | 说明 |
 |:---|:---|
-| **系统** | Android 14 及以上（`minSdk 34`） |
+| **系统** | Android 12 及以上（`minSdk 31`） |
 | **框架** | 实现 [libxposed](https://github.com/libxposed) **API 101** 的框架即可；**API 102** 额外支持热重载 |
 | **作用域** | 至少勾选 **系统界面**（`com.android.systemui`） |
 | **适配** | 重点覆盖 MIUI / HyperOS、ColorOS；其余 ROM 走通用路径 |

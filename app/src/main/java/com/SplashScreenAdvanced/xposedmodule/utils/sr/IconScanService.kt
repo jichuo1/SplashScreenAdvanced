@@ -13,6 +13,7 @@ import android.content.pm.ServiceInfo
 import android.content.res.Resources
 import android.graphics.Bitmap
 import android.graphics.drawable.Drawable
+import android.os.Build
 import android.os.IBinder
 import androidx.core.app.NotificationCompat
 import com.SplashScreenAdvanced.xposedmodule.R
@@ -108,7 +109,12 @@ class IconScanService : Service() {
         // 用 getInstalledPackages 而非 getInstalledApplications: 版本号(longVersionCode)在
         // PackageInfo 上, 后者需要为每个应用再单独查询一次, 百来个应用就是百来次额外 IPC
         val packages: List<PackageInfo> = runCatching {
-            pm.getInstalledPackages(PackageManager.PackageInfoFlags.of(0))
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                pm.getInstalledPackages(PackageManager.PackageInfoFlags.of(0))
+            } else {
+                @Suppress("DEPRECATION")
+                pm.getInstalledPackages(0)
+            }
         }.getOrDefault(emptyList())
         val total = packages.size
 

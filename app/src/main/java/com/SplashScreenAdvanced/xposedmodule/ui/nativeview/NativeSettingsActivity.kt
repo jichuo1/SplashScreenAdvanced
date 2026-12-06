@@ -1,11 +1,13 @@
 package com.SplashScreenAdvanced.xposedmodule.ui.nativeview
 
+import android.annotation.SuppressLint
 import android.app.Activity
 import android.app.Dialog
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.content.res.ColorStateList
 import android.graphics.Color
+import android.os.Build
 import android.os.Bundle
 import android.view.Gravity
 import android.view.MotionEvent
@@ -13,6 +15,7 @@ import android.view.View
 import android.view.ViewGroup
 import android.window.BackEvent
 import android.window.OnBackAnimationCallback
+import android.window.OnBackInvokedCallback
 import android.window.OnBackInvokedDispatcher
 import android.widget.LinearLayout
 import android.widget.FrameLayout
@@ -65,6 +68,7 @@ import com.lumen.coacervation.engine.widget.LumenMaxHeightScrollView
 import com.lumen.coacervation.engine.widget.LumenNavigationBar
 import com.lumen.coacervation.engine.widget.NavigationBarColors
 import com.lumen.coacervation.engine.widget.NavigationBarSurface
+import androidx.annotation.RequiresApi
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.widget.NestedScrollView
 import androidx.core.widget.doAfterTextChanged
@@ -155,25 +159,47 @@ abstract class NativeSettingsActivity : Activity() {
         private set
     protected var restoredPageState: Bundle? = null
         private set
-    private val backCallback = object : OnBackAnimationCallback {
-        override fun onBackStarted(backEvent: BackEvent) { morph?.beginPredictiveBack() }
-        override fun onBackProgressed(backEvent: BackEvent) { morph?.progressPredictiveBack(backEvent.progress) }
-        override fun onBackCancelled() { morph?.cancelPredictiveBack() }
-        override fun onBackInvoked() { requestBack() }
-    }
-    private var backCallbackRegistered = false
+    private var backBridge: BackBridge? = null
+
+    private fun needsCustomBack(): Boolean =
+        pageRoute != Route.Main || (homePager?.selectedPage ?: 0) != 0 || pageUi.hasUnsavedChanges
 
     /**
-     * Registers [backCallback] only while back has something to do inside the app. On the home page at its first tab
-     * back leaves the app, and any registered callback would hide the system's predictive back-to-home preview.
+     * Registers the back callback only while back has something to do inside the app. On the home page at its first
+     * tab back leaves the app, and any registered callback would hide the system's predictive back-to-home preview.
      */
     private fun syncBackCallback() {
-        if (isDestroyed) return
-        val needed = pageRoute != Route.Main || (homePager?.selectedPage ?: 0) != 0 || pageUi.hasUnsavedChanges
-        if (needed == backCallbackRegistered) return
-        if (needed) onBackInvokedDispatcher.registerOnBackInvokedCallback(OnBackInvokedDispatcher.PRIORITY_DEFAULT, backCallback)
-        else onBackInvokedDispatcher.unregisterOnBackInvokedCallback(backCallback)
-        backCallbackRegistered = needed
+        if (isDestroyed || Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) return
+        val needed = needsCustomBack()
+        if (!needed && backBridge == null) return
+        val bridge = backBridge ?: createBackBridge().also { backBridge = it }
+        bridge.setRegistered(needed)
+    }
+
+    @RequiresApi(Build.VERSION_CODES.TIRAMISU)
+    private fun createBackBridge(): BackBridge {
+        val callback = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+            Api34BackCallbackFactory.create(
+                onStarted = { morph?.beginPredictiveBack() },
+                onProgressed = { morph?.progressPredictiveBack(it) },
+                onCancelled = { morph?.cancelPredictiveBack() },
+                onInvoked = ::requestBack,
+            )
+        } else {
+            OnBackInvokedCallback { requestBack() }
+        }
+        return Api33BackBridge(this, callback)
+    }
+
+    @Deprecated("Deprecated in Java")
+    @Suppress("DEPRECATION")
+    @SuppressLint("GestureBackNavigation")
+    override fun onBackPressed() {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) {
+            if (needsCustomBack()) requestBack() else super.onBackPressed()
+        } else {
+            super.onBackPressed()
+        }
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -771,7 +797,9 @@ abstract class NativeSettingsActivity : Activity() {
     }
 
     fun requestScanPermission() {
-        if (checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED) {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU ||
+            checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED
+        ) {
             com.SplashScreenAdvanced.xposedmodule.utils.sr.IconScanService.start(this)
         } else requestPermissions(arrayOf(android.Manifest.permission.POST_NOTIFICATIONS), 403)
     }
@@ -894,8 +922,8 @@ abstract class NativeSettingsActivity : Activity() {
 
     override fun onDestroy() {
         FairMemorySessionStore.unregisterActivity(this)
-        if (backCallbackRegistered) onBackInvokedDispatcher.unregisterOnBackInvokedCallback(backCallback)
-        backCallbackRegistered = false
+        backBridge?.setRegistered(false)
+        backBridge = null
         uiScope.cancel()
         pageUi.dispose()
         morph?.onDestroy()
@@ -973,4 +1001,44 @@ fun pageTitleResource(route: Route): Int = when (route) {
     Route.BgIndividual -> R.string.configure_bg_colors_individually
     is Route.ColorPicker -> R.string.set_custom_bg_color
     else -> R.string.app_name
+}
+
+private interface BackBridge {
+    fun setRegistered(registered: Boolean)
+}
+
+@RequiresApi(Build.VERSION_CODES.TIRAMISU)
+private class Api33BackBridge(
+    private val activity: Activity,
+    private val callback: OnBackInvokedCallback,
+) : BackBridge {
+    private var registered = false
+
+    override fun setRegistered(registered: Boolean) {
+        if (this.registered == registered) return
+        if (registered) {
+            activity.onBackInvokedDispatcher.registerOnBackInvokedCallback(
+                OnBackInvokedDispatcher.PRIORITY_DEFAULT,
+                callback,
+            )
+        } else {
+            activity.onBackInvokedDispatcher.unregisterOnBackInvokedCallback(callback)
+        }
+        this.registered = registered
+    }
+}
+
+@RequiresApi(Build.VERSION_CODES.UPSIDE_DOWN_CAKE)
+private object Api34BackCallbackFactory {
+    fun create(
+        onStarted: () -> Unit,
+        onProgressed: (Float) -> Unit,
+        onCancelled: () -> Unit,
+        onInvoked: () -> Unit,
+    ): OnBackInvokedCallback = object : OnBackAnimationCallback {
+        override fun onBackStarted(backEvent: BackEvent) = onStarted()
+        override fun onBackProgressed(backEvent: BackEvent) = onProgressed(backEvent.progress)
+        override fun onBackCancelled() = onCancelled()
+        override fun onBackInvoked() = onInvoked()
+    }
 }

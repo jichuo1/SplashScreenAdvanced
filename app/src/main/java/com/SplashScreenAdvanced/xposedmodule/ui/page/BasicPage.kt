@@ -2,10 +2,13 @@ package com.SplashScreenAdvanced.xposedmodule.ui.page
 
 import android.app.LocaleManager
 import android.content.ComponentName
+import android.content.Context
 import android.content.pm.PackageManager
+import android.os.Build
 import android.os.LocaleList
 import android.view.View
 import android.widget.LinearLayout
+import androidx.annotation.RequiresApi
 import com.SplashScreenAdvanced.xposedmodule.BuildConfig
 import com.SplashScreenAdvanced.xposedmodule.R
 import com.SplashScreenAdvanced.xposedmodule.data.Route
@@ -64,15 +67,16 @@ fun NativePageUi.moduleAppearanceSection(parent: LinearLayout) = parent.section(
         }.tracked(R.string.module_background_restore))
     })
     addSetting(switch(R.string.split_view, Preferences.Module.SPLIT_VIEW, R.string.split_view_tips) { activity.recreate() })
-    val localeManager = activity.getSystemService(LocaleManager::class.java)
-    val languageTags = listOf("", "zh-CN", "zh-TW", "en", "ja", "es", "ru", "fr")
-    val languageLabels = listOf(R.string.language_follow_system, R.string.language_zh_cn, R.string.language_zh_tw,
-        R.string.language_en, R.string.language_ja, R.string.language_es, R.string.language_ru, R.string.language_fr)
-    addSetting(choice(R.string.app_language, {
-        languageTags.mapIndexed { index, tag -> NativeChoice(tag, string(languageLabels[index])) }
-    }, { localeManager.applicationLocales.toLanguageTags() }, moduleRequired = false) {
-        localeManager.applicationLocales = LocaleList.forLanguageTags(it)
-    })
+    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+        val languageTags = listOf("", "zh-CN", "zh-TW", "en", "ja", "es", "ru", "fr")
+        val languageLabels = listOf(R.string.language_follow_system, R.string.language_zh_cn, R.string.language_zh_tw,
+            R.string.language_en, R.string.language_ja, R.string.language_es, R.string.language_ru, R.string.language_fr)
+        addSetting(choice(R.string.app_language, {
+            languageTags.mapIndexed { index, tag -> NativeChoice(tag, string(languageLabels[index])) }
+        }, { Api33Locale.getLanguageTags(activity) }, moduleRequired = false) {
+            Api33Locale.setLanguageTags(activity, it)
+        })
+    }
 }
 
 fun NativePageUi.moduleSystemSection(parent: LinearLayout) {
@@ -120,4 +124,15 @@ fun NativePageUi.buildModulePage(): View = scrollContent {
     moduleSystemSection(this)
     moduleBackupSection(this)
     aboutSection(this)
+}
+
+@RequiresApi(Build.VERSION_CODES.TIRAMISU)
+private object Api33Locale {
+    fun getLanguageTags(context: Context): String =
+        context.getSystemService(LocaleManager::class.java)?.applicationLocales?.toLanguageTags().orEmpty()
+
+    fun setLanguageTags(context: Context, languageTags: String) {
+        context.getSystemService(LocaleManager::class.java)?.applicationLocales =
+            LocaleList.forLanguageTags(languageTags)
+    }
 }

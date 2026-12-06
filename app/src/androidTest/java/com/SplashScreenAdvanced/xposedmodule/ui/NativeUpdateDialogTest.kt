@@ -4,6 +4,7 @@ import android.app.Dialog
 import android.content.pm.ActivityInfo
 import android.graphics.Bitmap
 import android.graphics.Rect
+import android.os.Build
 import android.os.SystemClock
 import android.text.Spanned
 import android.text.style.ClickableSpan
@@ -175,7 +176,10 @@ class NativeUpdateDialogTest {
     @Test fun advancedMaterialAnnouncementRetainsReadableContentAndActions() {
         instrumentation.runOnMainSync {
             val context = instrumentation.targetContext
-            context.getSystemService(android.app.LocaleManager::class.java).applicationLocales = android.os.LocaleList.forLanguageTags("zh-CN")
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                context.getSystemService(android.app.LocaleManager::class.java)?.applicationLocales =
+                    android.os.LocaleList.forLanguageTags("zh-CN")
+            }
             assertTrue(LumenEngine.selectMaterial(context, SkinId.LIQUID, true))
         }
         ActivityScenario.launch(BasicActivity::class.java).use { scenario ->

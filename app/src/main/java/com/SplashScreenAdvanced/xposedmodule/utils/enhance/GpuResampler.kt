@@ -14,9 +14,11 @@ import android.graphics.Shader
 import android.graphics.drawable.Drawable
 import android.hardware.HardwareBuffer
 import android.media.ImageReader
+import android.os.Build
 import android.os.Handler
 import android.os.HandlerThread
 import android.os.SystemClock
+import androidx.annotation.RequiresApi
 import com.SplashScreenAdvanced.xposedmodule.utils.XMLog
 import java.time.Duration
 import java.util.concurrent.atomic.AtomicInteger
@@ -46,6 +48,32 @@ import java.util.concurrent.atomic.AtomicInteger
  * - 任何路径失败都返回 `null`, 由调用方退回 CPU 内核, 语义与 CPU 失败完全一致。
  */
 internal object GpuResampler {
+
+    /**
+     * 尝试在 GPU 上完成 栅格化 → Mitchell 重采样 → 锐化 全链
+     *
+     * @param src           源 Drawable（在 GPU 工作线程上栅格化, bounds 会还原）
+     * @param rasterSize    栅格化边长（源原生尺寸与目标尺寸的较小者, 由调用方算好）
+     * @param dstSize       目标边长
+     * @param sharpenAmount 锐化强度; <=0 时跳过锐化趟（调用方保证仅放大时传非 0）
+     * @param sharpenTau    边缘掩码阈值, 0..1 域（CPU 版 SHARPEN_TAU/255）
+     * @return 目标尺寸的软件 Bitmap; `null` = 不可用或失败, 调用方回退 CPU
+     */
+    fun enhance(
+        src: Drawable,
+        rasterSize: Int,
+        dstSize: Int,
+        sharpenAmount: Float,
+        sharpenTau: Float,
+        deadline: Long = Long.MAX_VALUE,
+    ): Bitmap? {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) return null
+        return Api33GpuResampler.enhance(src, rasterSize, dstSize, sharpenAmount, sharpenTau, deadline)
+    }
+}
+
+@RequiresApi(Build.VERSION_CODES.TIRAMISU)
+private object Api33GpuResampler {
 
     private const val TASK_TIMEOUT_MS = 3000L
     private const val MAX_CONSECUTIVE_FAILS = 3
@@ -170,16 +198,6 @@ internal object GpuResampler {
 
     // ---------------------------------------------------------------- 对外入口
 
-    /**
-     * 尝试在 GPU 上完成 栅格化 → Mitchell 重采样 → 锐化 全链
-     *
-     * @param src           源 Drawable（在 GPU 工作线程上栅格化, bounds 会还原）
-     * @param rasterSize    栅格化边长（源原生尺寸与目标尺寸的较小者, 由调用方算好）
-     * @param dstSize       目标边长
-     * @param sharpenAmount 锐化强度; <=0 时跳过锐化趟（调用方保证仅放大时传非 0）
-     * @param sharpenTau    边缘掩码阈值, 0..1 域（CPU 版 SHARPEN_TAU/255）
-     * @return 目标尺寸的软件 Bitmap; `null` = 不可用或失败, 调用方回退 CPU
-     */
     fun enhance(
         src: Drawable,
         rasterSize: Int,

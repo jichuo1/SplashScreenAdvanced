@@ -1,6 +1,5 @@
 package com.SplashScreenAdvanced.xposedmodule.hook.systemui
 
-import android.content.Context
 import android.content.pm.ActivityInfo
 import android.graphics.drawable.Drawable
 import android.graphics.drawable.ColorDrawable
@@ -20,6 +19,8 @@ import com.SplashScreenAdvanced.xposedmodule.utils.DeviceUtils.isHyperOS
 import com.SplashScreenAdvanced.xposedmodule.utils.DeviceUtils.isColorOS
 import com.SplashScreenAdvanced.xposedmodule.utils.drawableDominantColor
 import com.SplashScreenAdvanced.xposedmodule.utils.isDarkMode
+import com.SplashScreenAdvanced.xposedmodule.utils.monetDarkSurface
+import com.SplashScreenAdvanced.xposedmodule.utils.monetLightPrimaryContainer
 import com.SplashScreenAdvanced.xposedmodule.utils.XMLog
 import com.SplashScreenAdvanced.xposedmodule.wrapper.SplashScreenViewBuilderWrapper
 import com.SplashScreenAdvanced.xposedmodule.wrapper.splashBackgroundWithPreview
@@ -218,12 +219,12 @@ object BgHookHandler : BaseHookHandler() {
                 ChangeBGColorTypes.FromMonet.ordinal -> {
                     printLog { "SplashScreenViewBuilder(): get monet background color" }
                     when (bgColorMode) {
-                        BGColorModes.LightColor.ordinal -> monetLightPrimaryContainer(context)
-                        BGColorModes.DarkColor.ordinal -> monetDarkSurface(context)
+                        BGColorModes.LightColor.ordinal -> context.monetLightPrimaryContainer()
+                        BGColorModes.DarkColor.ordinal -> context.monetDarkSurface()
                         else -> if (!isDarkMode)
-                            monetLightPrimaryContainer(context)
+                            context.monetLightPrimaryContainer()
                         else
-                            monetDarkSurface(context)
+                            context.monetDarkSurface()
                     }
                 }
                 // 自定义颜色
@@ -241,12 +242,4 @@ object BgHookHandler : BaseHookHandler() {
         }
         return color?.let(SplashBackgroundRegistry::opaque)
     }
-
-    /** 系统 Monet 浅色 primaryContainer */
-    private fun monetLightPrimaryContainer(ctx: Context): Int =
-        ctx.resources.getColor(android.R.color.system_primary_container_light, ctx.theme)
-
-    /** 系统 Monet 深色 surface */
-    private fun monetDarkSurface(ctx: Context): Int =
-        ctx.resources.getColor(android.R.color.system_surface_dark, ctx.theme)
 }

@@ -15,7 +15,7 @@ A [libxposed](https://github.com/libxposed) module that customizes the native An
 <br>
 
 [![License](https://img.shields.io/github/license/jichuo1/SplashScreenAdvanced?style=flat-square&color=a32d2a)](LICENSE)
-[![Android](https://img.shields.io/badge/Android-14%2B-3DDC84?style=flat-square&logo=android&logoColor=white)](#requirements)
+[![Android](https://img.shields.io/badge/Android-12%2B-3DDC84?style=flat-square&logo=android&logoColor=white)](#requirements)
 [![libxposed](https://img.shields.io/badge/libxposed-API%20101%2B-6DB33F?style=flat-square&logo=android&logoColor=white)](https://github.com/libxposed)
 [![Kotlin](https://img.shields.io/badge/Kotlin-2.4-7F52FF?style=flat-square&logo=kotlin&logoColor=white)](https://kotlinlang.org)
 [![Release](https://img.shields.io/github/v/release/jichuo1/SplashScreenAdvanced?include_prereleases&style=flat-square&label=release)](https://github.com/jichuo1/SplashScreenAdvanced/releases)
@@ -108,7 +108,7 @@ The app UI and page state no longer use Compose, Miuix, Navigation 3, or Koin. E
 
 | Item | Description |
 |:---|:---|
-| **System** | Android 14 or later (`minSdk 34`) |
+| **System** | Android 12 or later (`minSdk 31`) |
 | **Framework** | Any framework implementing [libxposed](https://github.com/libxposed) **API 101**; **API 102** additionally supports hot reload |
 | **Scope** | At least the **System UI** scope (`com.android.systemui`) must be enabled |
 | **Adaptation** | Primarily covers MIUI / HyperOS and ColorOS; other ROMs use the generic path |

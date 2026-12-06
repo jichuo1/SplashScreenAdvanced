@@ -10,6 +10,8 @@ import com.SplashScreenAdvanced.xposedmodule.ui.page.data.ChangeBGColorTypes
 import com.SplashScreenAdvanced.xposedmodule.utils.IconPackManager
 import com.SplashScreenAdvanced.xposedmodule.utils.drawable2Bitmap
 import com.SplashScreenAdvanced.xposedmodule.utils.getBgColor
+import com.SplashScreenAdvanced.xposedmodule.utils.monetDarkSurface
+import com.SplashScreenAdvanced.xposedmodule.utils.monetLightPrimaryContainer
 import com.SplashScreenAdvanced.xposedmodule.utils.toMap
 
 private const val COLOR_PICKER_ICON_SIZE = 96
@@ -104,11 +106,7 @@ internal class AppColorConfig(
             }
             // 继承系统 Monet 色, 取不到时回退图标主色
             ChangeBGColorTypes.FromMonet.ordinal -> runCatching {
-                context.resources.getColor(
-                    if (isLight) android.R.color.system_primary_container_light
-                    else android.R.color.system_surface_dark,
-                    context.theme
-                )
+                if (isLight) context.monetLightPrimaryContainer() else context.monetDarkSurface()
             }.getOrDefault(iconBgColor(isLight))
             // 从图标取色 / 不改背景: 回退图标主色
             else -> iconBgColor(isLight)

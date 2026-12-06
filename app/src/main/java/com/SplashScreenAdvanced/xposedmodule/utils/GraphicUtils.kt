@@ -2,6 +2,7 @@
 
 package com.SplashScreenAdvanced.xposedmodule.utils
 
+import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.Color
@@ -9,6 +10,7 @@ import android.graphics.ColorFilter
 import android.graphics.PixelFormat
 import android.graphics.Rect
 import android.graphics.drawable.Drawable
+import android.os.Build
 import androidx.core.graphics.createBitmap
 import androidx.core.graphics.toColorInt
 import androidx.palette.graphics.Palette
@@ -142,4 +144,24 @@ fun Drawable.convertToSquareDrawable(): Drawable {
         @Deprecated("Deprecated in Java")
         override fun getOpacity() = PixelFormat.TRANSLUCENT
     }
+}
+
+/** 系统 Monet 浅色 primaryContainer（API 34+ 读语义色，API 31-33 回退到等价 tonal 90） */
+fun Context.monetLightPrimaryContainer(): Int {
+    val resId = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+        android.R.color.system_primary_container_light
+    } else {
+        android.R.color.system_accent1_100
+    }
+    return resources.getColor(resId, theme)
+}
+
+/** 系统 Monet 深色 surface（API 34+ 读语义色，API 31-33 回退到 neutral1 tonal 10） */
+fun Context.monetDarkSurface(): Int {
+    val resId = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+        android.R.color.system_surface_dark
+    } else {
+        android.R.color.system_neutral1_900
+    }
+    return resources.getColor(resId, theme)
 }
