@@ -36,6 +36,9 @@ class HookManager(
     var isToggleBound = false
         private set
 
+    internal val isInstalled: Boolean
+        get() = synchronized(installLock) { hookCloseable != null }
+
     private val installLock = Any()
 
     private val beforeHooks = mutableListOf<HookParam.() -> Unit>()

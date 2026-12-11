@@ -6,7 +6,6 @@ import android.content.pm.ActivityInfo
 import android.content.pm.ComponentInfo
 import android.graphics.drawable.Drawable
 import com.SplashScreenAdvanced.xposedmodule.data.Scope
-import com.SplashScreenAdvanced.xposedmodule.hook.SystemUIHooker.init
 import com.SplashScreenAdvanced.xposedmodule.hook.base.HookManager
 import com.SplashScreenAdvanced.xposedmodule.hook.modern.MeguvizHookRuntime
 import com.SplashScreenAdvanced.xposedmodule.hook.systemui.BgHookHandler
@@ -19,6 +18,7 @@ import com.SplashScreenAdvanced.xposedmodule.hook.systemui.XiaomiHookHandler
 import com.SplashScreenAdvanced.xposedmodule.hook.utils.DexHostQueries
 import com.SplashScreenAdvanced.xposedmodule.hook.utils.HookExt.loadHookHandler
 import com.SplashScreenAdvanced.xposedmodule.hook.utils.HostDexLookup
+import com.SplashScreenAdvanced.xposedmodule.hook.utils.SystemUIBootstrapState
 import com.SplashScreenAdvanced.xposedmodule.hook.utils.classOf
 import com.SplashScreenAdvanced.xposedmodule.hook.utils.findConstructor
 import com.SplashScreenAdvanced.xposedmodule.hook.utils.findMethod
@@ -31,7 +31,6 @@ import com.SplashScreenAdvanced.xposedmodule.utils.DeviceUtils.isHyperOS
 import com.SplashScreenAdvanced.xposedmodule.utils.XMLog
 import io.github.libxposed.api.XposedModule
 import java.lang.reflect.Executable
-import java.util.concurrent.atomic.AtomicBoolean
 
 /**
  * SystemUI 进程内的 Hook 入口
@@ -41,8 +40,16 @@ object SystemUIHooker {
     lateinit var module: XposedModule
         private set
 
-    lateinit var classLoader: ClassLoader
-        private set
+    private val initLock = Any()
+    private val bootstrap = SystemUIBootstrapState()
+    private var attachHook: HookManager? = null
+
+    val classLoaderOrNull: ClassLoader?
+        get() = bootstrap.classLoader ?: appContext?.classLoader ?: appContext?.javaClass?.classLoader
+
+    val classLoader: ClassLoader
+        get() = classLoaderOrNull
+            ?: throw IllegalStateException("SystemUIHooker.classLoader has not been initialized")
 
     lateinit var runtime: MeguvizHookRuntime
         private set
@@ -184,6 +191,12 @@ object SystemUIHooker {
                     name = "getIcon"
                     parameterCount = 2
                     parameters { types -> Integer.TYPE in types }
+                } ?: owner.findMethod {
+                    name = "getIcon"
+                    parameterCount = 1
+                    parameters { types ->
+                        classOf<ActivityInfo>() in types || classOf<ComponentInfo>() in types
+                    }
                 }
             }
         }
@@ -303,55 +316,125 @@ object SystemUIHooker {
         }
     }
 
-    private val isHooked = AtomicBoolean(false)
-
-    fun init(module: XposedModule, classLoader: ClassLoader) {
-        this.module = module
-        this.classLoader = classLoader
-        this.runtime = MeguvizHookRuntime.getOrCreate(module, Scope.SYSTEM_UI, classLoader)
-
-        val attachHook = HookManager(name = "Application.attach") {
-            "android.app.Application".toClass(loader = classLoader).findMethod {
-                name = "attach"
-                parameters(Context::class)
+    fun init(
+        module: XposedModule,
+        classLoader: ClassLoader?,
+        isFirstPackage: Boolean = true,
+        isPackageReady: Boolean = false,
+    ) {
+        val stage = if (isPackageReady) "onPackageReady" else "onPackageLoaded"
+        synchronized(initLock) {
+            val decision = bootstrap.onPackageEvent(
+                loader = classLoader,
+                isFirstPackage = isFirstPackage,
+                isPackageReady = isPackageReady,
+            )
+            if (decision.ignoredNullLoader && !decision.shouldArmAttach) {
+                XMLog.w {
+                    "[SystemUI] $stage: ignored null classLoader " +
+                        "(isFirstPackage=$isFirstPackage, attachArmed=${bootstrap.isAttachArmed}, " +
+                        "hasLoader=${bootstrap.classLoader != null})"
+                }
+                return
             }
+
+            this.module = module
+            if (!decision.shouldArmAttach) {
+                if (decision.classLoaderUpdated) {
+                    XMLog.i {
+                        "[SystemUI] $stage: updated classLoader (isFirstPackage=$isFirstPackage), " +
+                            "Application.attach already armed"
+                    }
+                }
+                return
+            }
+
+            val runtimeLoader = decision.effectiveLoader ?: javaClass.classLoader ?: ClassLoader.getSystemClassLoader()
+            if (!::runtime.isInitialized) {
+                this.runtime = MeguvizHookRuntime.getOrCreate(module, Scope.SYSTEM_UI, runtimeLoader)
+            }
+
+            val hook = HookManager(name = "Application.attach") {
+                "android.app.Application".toClass(loader = runtimeLoader).findMethod {
+                    name = "attach"
+                    parameters(Context::class)
+                }
+            }
+            hook.addAfterHook({ true }) {
+                if (!hasResult) return@addAfterHook
+                val application = instance as? Application ?: return@addAfterHook
+                if (application.baseContext == null || application.packageName != Scope.SYSTEM_UI) return@addAfterHook
+                val appLoader = runCatching { application.classLoader }.getOrNull() ?: application.javaClass.classLoader
+                val capture = bootstrap.onApplicationCaptured(appLoader)
+                if (!capture.proceed) {
+                    if (capture.missingClassLoader) {
+                        XMLog.e {
+                            "[SystemUI] captured Application ${application.javaClass.name}, " +
+                                "but classLoader is unavailable; aborting hook install"
+                        }
+                        synchronized(initLock) {
+                            if (attachHook === hook) attachHook = null
+                        }
+                        hook.unhook()
+                    }
+                    return@addAfterHook
+                }
+
+                appContext = application
+                XMLog.i { "[SystemUI] captured Application: ${application.javaClass.name}" }
+                try {
+                    onHook(capture.effectiveLoader!!)
+                } finally {
+                    synchronized(initLock) {
+                        if (attachHook === hook) attachHook = null
+                    }
+                    hook.unhook()
+                }
+            }.startHook(runtime)
+
+            if (hook.isInstalled) {
+                attachHook = hook
+                bootstrap.markAttachArmed()
+            }
+            val attachStatus = when {
+                hook.isInstalled -> "resolved"
+                hook.member != null -> "FAILED"
+                else -> "UNRESOLVED"
+            }
+            XMLog.i { "[SystemUI] init($stage, isFirstPackage=$isFirstPackage): Application.attach $attachStatus" }
         }
-        attachHook.addAfterHook({ true }) {
-            if (!hasResult) return@addAfterHook
-            val application = instance as? Application ?: return@addAfterHook
-            if (application.baseContext == null || application.packageName != Scope.SYSTEM_UI) return@addAfterHook
-            if (!isHooked.compareAndSet(false, true)) return@addAfterHook
-            appContext = application
-            XMLog.i { "[SystemUI] captured Application: ${application.javaClass.name}" }
-            onHook()
-            attachHook.unhook()
-        }.startHook(runtime)
-        XMLog.i { "[SystemUI] init: Application.attach ${if (attachHook.member != null) "resolved" else "UNRESOLVED"}" }
     }
 
-    fun reHook(module: XposedModule, classLoader: ClassLoader, appContext: Context?) {
-        this.module = module
-        this.classLoader = classLoader
-        this.runtime = MeguvizHookRuntime.getOrCreate(module, Scope.SYSTEM_UI, classLoader)
+    fun reHook(module: XposedModule, classLoader: ClassLoader?, appContext: Context?) {
         val application = (appContext as? Application) ?: (appContext?.applicationContext as? Application)
         if (application?.packageName != Scope.SYSTEM_UI) {
             XMLog.w { "[SystemUI] reHook: no verified SystemUI Application" }
             return
         }
-        this.appContext = application
-        isHooked.set(true)
-        onHook()
+        val effectiveLoader = synchronized(initLock) {
+            val appLoader = runCatching { application.classLoader }.getOrNull() ?: application.javaClass.classLoader
+            val resolved = bootstrap.onReHook(classLoader, appLoader)
+            if (resolved == null) {
+                XMLog.w { "[SystemUI] reHook: no usable classLoader" }
+                return
+            }
+            this.module = module
+            this.runtime = MeguvizHookRuntime.getOrCreate(module, Scope.SYSTEM_UI, resolved)
+            this.appContext = application
+            resolved
+        }
+        onHook(effectiveLoader)
     }
 
-    private fun onHook() {
+    private fun onHook(effectiveLoader: ClassLoader) {
         HostDexLookup.attach(
-            classLoader = classLoader,
+            classLoader = effectiveLoader,
             cacheDir = appContext?.cacheDir,
             apkPath = appContext?.applicationInfo?.sourceDir,
             context = appContext,
         )
         try {
-            withMemberLookupBatch(classLoader) {
+            withMemberLookupBatch(effectiveLoader) {
                 installHooks()
             }
         } finally {

@@ -30,7 +30,8 @@ object OplusHookHandler : BaseHookHandler() {
         // 处理 Drawable 图标
         SystemUIHooker.Members.getIconExt_OplusShellStartingWindowManager.addAfterHook {
             printLog { "ColorOS: getIconExt_OplusShellStartingWindowManager(): current method is getIconExt" }
-            result = IconHookHandler.processIconDrawable(result as Drawable)
+            val icon = result as? Drawable ?: return@addAfterHook
+            result = IconHookHandler.processIconDrawable(icon)
         }
 
         // 禁止读取 WindowAttrs 缓存 — 使用 MeguvizHook FusedConstantDispatchChannel 零分配返回 false

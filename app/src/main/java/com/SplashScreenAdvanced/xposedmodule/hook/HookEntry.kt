@@ -48,12 +48,35 @@ class HookEntry : XposedModule() {
     }
 
     override fun onSystemServerStarting(param: XposedModuleInterface.SystemServerStartingParam) {
-        AndroidHooker.init(this, param.classLoader)
+        val loader: ClassLoader? = param.classLoader
+        if (loader == null) {
+            XMLog.w { "[Android] onSystemServerStarting: classLoader is null, skip init" }
+            return
+        }
+        AndroidHooker.init(this, loader)
     }
 
     override fun onPackageLoaded(param: XposedModuleInterface.PackageLoadedParam) {
         if (param.packageName != Scope.SYSTEM_UI) return
-        SystemUIHooker.init(this, param.defaultClassLoader)
+        val defaultLoader: ClassLoader? = param.defaultClassLoader
+        SystemUIHooker.init(
+            module = this,
+            classLoader = defaultLoader,
+            isFirstPackage = param.isFirstPackage,
+            isPackageReady = false,
+        )
+    }
+
+    override fun onPackageReady(param: XposedModuleInterface.PackageReadyParam) {
+        if (param.packageName != Scope.SYSTEM_UI) return
+        val readyLoader: ClassLoader? = param.classLoader
+        val defaultLoader: ClassLoader? = param.defaultClassLoader
+        SystemUIHooker.init(
+            module = this,
+            classLoader = readyLoader ?: defaultLoader,
+            isFirstPackage = param.isFirstPackage,
+            isPackageReady = true,
+        )
     }
 
     /**
@@ -64,7 +87,9 @@ class HookEntry : XposedModule() {
         val state = runCatching {
             when {
                 isSystemServer -> AndroidHooker.classLoader?.let { arrayOf<Any?>(it) }
-                processName == Scope.SYSTEM_UI -> arrayOf(SystemUIHooker.classLoader, SystemUIHooker.appContext)
+                processName == Scope.SYSTEM_UI -> SystemUIHooker.classLoaderOrNull?.let {
+                    arrayOf<Any?>(it, SystemUIHooker.appContext)
+                }
                 else -> null
             }
         }.getOrNull() ?: return false
@@ -95,8 +120,8 @@ class HookEntry : XposedModule() {
                 (state.getOrNull(0) as? ClassLoader)?.let { AndroidHooker.init(this, it) }
 
             param.processName == Scope.SYSTEM_UI -> {
-                val classLoader = state.getOrNull(0) as? ClassLoader ?: return
                 val appContext = state.getOrNull(1) as? Context
+                val classLoader = (state.getOrNull(0) as? ClassLoader) ?: appContext?.classLoader ?: return
                 SystemUIHooker.reHook(this, classLoader, appContext)
             }
         }

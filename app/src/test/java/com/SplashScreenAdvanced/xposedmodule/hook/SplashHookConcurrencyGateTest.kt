@@ -6,6 +6,7 @@ import com.SplashScreenAdvanced.xposedmodule.hook.utils.OnceKeys
 import com.SplashScreenAdvanced.xposedmodule.hook.utils.ScopeRule
 import com.SplashScreenAdvanced.xposedmodule.hook.utils.SplashBackgroundRegistry
 import com.SplashScreenAdvanced.xposedmodule.hook.utils.StartingTaskRegistry
+import com.SplashScreenAdvanced.xposedmodule.hook.utils.SystemUIBootstrapState
 import com.SplashScreenAdvanced.xposedmodule.utils.enhance.DeadlineWorkQueue
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -337,5 +338,129 @@ class SplashHookConcurrencyGateTest {
         reused.put(1, "old launch")
         reused.put(1, "new launch")
         assertEquals("new launch", reused.take(1))
+    }
+
+    // ---------- SystemUIBootstrapState ----------
+
+    @Test
+    fun systemUiBootstrapIgnoresNullOverwriteAndHonorsPriorityAndOneShotCapture() {
+        val loaderA = object : ClassLoader() {}
+        val loaderB = object : ClassLoader() {}
+        val readySecondaryLoader = object : ClassLoader() {}
+        val readyFirstLoader = object : ClassLoader() {}
+        val appLoader = object : ClassLoader() {}
+
+        // 1. Reproduce LSPosed 2.2.2 sequence: loaded(valid) -> loaded(null) -> ready(valid) -> capture
+        val repro = SystemUIBootstrapState()
+        val firstLoaded = repro.onPackageEvent(loaderA, isFirstPackage = true, isPackageReady = false)
+        assertTrue(firstLoaded.shouldArmAttach)
+        assertTrue(firstLoaded.classLoaderUpdated)
+        assertFalse(firstLoaded.ignoredNullLoader)
+        assertSame(loaderA, firstLoaded.effectiveLoader)
+        repro.markAttachArmed()
+
+        val secondNullLoaded = repro.onPackageEvent(null, isFirstPackage = false, isPackageReady = false)
+        assertFalse(secondNullLoaded.shouldArmAttach)
+        assertFalse(secondNullLoaded.classLoaderUpdated)
+        assertTrue(secondNullLoaded.ignoredNullLoader)
+        assertSame(loaderA, repro.classLoader)
+
+        val ready = repro.onPackageEvent(readyFirstLoader, isFirstPackage = true, isPackageReady = true)
+        assertFalse(ready.shouldArmAttach)
+        assertTrue(ready.classLoaderUpdated)
+        assertFalse(ready.ignoredNullLoader)
+        assertSame(readyFirstLoader, repro.classLoader)
+
+        val capture = repro.onApplicationCaptured(appLoader)
+        assertTrue(capture.proceed)
+        assertFalse(capture.missingClassLoader)
+        // Already at PRIORITY_READY_FIRST, preserves readyFirstLoader
+        assertSame(readyFirstLoader, capture.effectiveLoader)
+        assertSame(readyFirstLoader, repro.classLoader)
+
+        // 2. Non-first package priority: ready_first > ready_secondary > loaded_first > loaded_secondary
+        val priority = SystemUIBootstrapState()
+        assertTrue(priority.onPackageEvent(loaderB, isFirstPackage = false, isPackageReady = false).classLoaderUpdated)
+        assertSame(loaderB, priority.classLoader)
+        assertTrue(priority.onPackageEvent(loaderA, isFirstPackage = true, isPackageReady = false).classLoaderUpdated)
+        assertSame(loaderA, priority.classLoader)
+        assertFalse(priority.onPackageEvent(loaderB, isFirstPackage = false, isPackageReady = false).classLoaderUpdated)
+        assertSame(loaderA, priority.classLoader)
+        assertTrue(priority.onPackageEvent(readySecondaryLoader, isFirstPackage = false, isPackageReady = true).classLoaderUpdated)
+        assertSame(readySecondaryLoader, priority.classLoader)
+        assertTrue(priority.onPackageEvent(readyFirstLoader, isFirstPackage = true, isPackageReady = true).classLoaderUpdated)
+        assertSame(readyFirstLoader, priority.classLoader)
+        assertFalse(priority.onPackageEvent(readySecondaryLoader, isFirstPackage = false, isPackageReady = true).classLoaderUpdated)
+        assertSame(readyFirstLoader, priority.classLoader)
+
+        // 3. Repeated non-null onPackageLoaded keeps single attach arm
+        val idempotent = SystemUIBootstrapState()
+        assertTrue(idempotent.onPackageEvent(loaderA, isFirstPackage = true, isPackageReady = false).shouldArmAttach)
+        idempotent.markAttachArmed()
+        val repeat = idempotent.onPackageEvent(loaderB, isFirstPackage = true, isPackageReady = false)
+        assertFalse(repeat.shouldArmAttach)
+        assertFalse(repeat.classLoaderUpdated)
+        assertSame(loaderA, idempotent.classLoader)
+
+        // 4. All-null loaded + null ready arms attach once via ready fallback, then upgrades to Application.classLoader
+        val allNullFallback = SystemUIBootstrapState()
+        val nullLoaded = allNullFallback.onPackageEvent(null, isFirstPackage = true, isPackageReady = false)
+        assertFalse(nullLoaded.shouldArmAttach)
+        assertTrue(nullLoaded.ignoredNullLoader)
+        val nullReady = allNullFallback.onPackageEvent(null, isFirstPackage = true, isPackageReady = true)
+        assertTrue(nullReady.shouldArmAttach)
+        assertTrue(nullReady.ignoredNullLoader)
+        allNullFallback.markAttachArmed()
+        val fallbackCapture = allNullFallback.onApplicationCaptured(appLoader)
+        assertTrue(fallbackCapture.proceed)
+        assertSame(appLoader, fallbackCapture.effectiveLoader)
+        assertSame(appLoader, allNullFallback.classLoader)
+
+        // 5. All-null including Application.classLoader reports missingClassLoader cleanly
+        val noLoaderAtAll = SystemUIBootstrapState()
+        val failedCapture = noLoaderAtAll.onApplicationCaptured(null)
+        assertFalse(failedCapture.proceed)
+        assertTrue(failedCapture.missingClassLoader)
+        assertNull(failedCapture.effectiveLoader)
+
+        // 6. onPackageLoaded without onPackageReady upgrades to Application.classLoader upon capture
+        val loadedOnly = SystemUIBootstrapState()
+        loadedOnly.onPackageEvent(loaderA, isFirstPackage = true, isPackageReady = false)
+        val upgraded = loadedOnly.onApplicationCaptured(appLoader)
+        assertTrue(upgraded.proceed)
+        assertSame(appLoader, upgraded.effectiveLoader)
+        assertSame(appLoader, loadedOnly.classLoader)
+
+        // 7. Late events after hooked=true are ignored without overwriting classLoader
+        val late = loadedOnly.onPackageEvent(loaderB, isFirstPackage = true, isPackageReady = true)
+        assertFalse(late.shouldArmAttach)
+        assertFalse(late.classLoaderUpdated)
+        assertSame(appLoader, loadedOnly.classLoader)
+
+        // 8. onReHook restores state (with savedLoader fallback to appLoader)
+        val rehooked = SystemUIBootstrapState()
+        assertNull(rehooked.onReHook(null, null))
+        assertSame(appLoader, rehooked.onReHook(null, appLoader))
+        assertTrue(rehooked.isAttachArmed)
+        assertTrue(rehooked.isHooked)
+        assertSame(loaderA, rehooked.onReHook(loaderA, appLoader))
+        assertSame(loaderA, rehooked.classLoader)
+
+        // 9. Concurrent onApplicationCaptured guarantees exactly one winner
+        val concurrentState = SystemUIBootstrapState()
+        concurrentState.onPackageEvent(loaderA, isFirstPackage = true, isPackageReady = false)
+        val gate = CountDownLatch(1)
+        val winners = AtomicInteger()
+        val pool = List(8) {
+            Thread {
+                gate.await()
+                if (concurrentState.onApplicationCaptured(appLoader).proceed) {
+                    winners.incrementAndGet()
+                }
+            }.apply { start() }
+        }
+        gate.countDown()
+        pool.forEach { it.join(TimeUnit.SECONDS.toMillis(2)); assertFalse(it.isAlive) }
+        assertEquals(1, winners.get())
     }
 }

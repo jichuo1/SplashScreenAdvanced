@@ -70,11 +70,14 @@ class MeguvizHookAndRefGateTest {
         val runtime = MeguvizHookRuntime(backend)
         val manager = HookManager(name = "very.long.${"x".repeat(120)}#nested") { method }
             .replaceConstant(77)
+        assertFalse(manager.isInstalled)
         manager.startHook(runtime)
 
+        assertTrue(manager.isInstalled)
         assertTrue(backend.isHooked(method))
         assertEquals(77, backend.call(method, instance, 5))
         manager.unhook()
+        assertFalse(manager.isInstalled)
         runtime.close()
     }
 
