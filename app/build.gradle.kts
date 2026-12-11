@@ -158,8 +158,8 @@ android {
     }
 
     compileOptions {
-        sourceCompatibility = JavaVersion.VERSION_21
-        targetCompatibility = JavaVersion.VERSION_21
+        sourceCompatibility = JavaVersion.VERSION_25
+        targetCompatibility = JavaVersion.VERSION_25
     }
 }
 
@@ -194,7 +194,7 @@ gradle.taskGraph.whenReady {
 
 kotlin {
     compilerOptions {
-        jvmTarget = JvmTarget.fromTarget("21")
+        jvmTarget = JvmTarget.JVM_25
         freeCompilerArgs.addAll(
             "-Xno-param-assertions",
             "-Xno-call-assertions",

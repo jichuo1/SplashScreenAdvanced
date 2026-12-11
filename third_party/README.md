@@ -2,7 +2,7 @@
 
 ## ncnn (Tencent) — BSD-3-Clause
 
-- Source: https://github.com/Tencent/ncnn , release `20260526`, asset `ncnn-20260526-android-vulkan-shared.zip`
+- Source: https://github.com/Tencent/ncnn , release `20261020`, asset `ncnn-20261020-android-vulkan-shared.zip`
 - Used: `ncnn/arm64-v8a/libncnn.so` (Vulkan-enabled shared build) → copied to `app/src/main/jniLibs/arm64-v8a/`
 - Used: `ncnn/arm64-v8a/include/` (public headers, compile-time only)
 - License: BSD 3-Clause License (see ncnn repo `LICENSE.txt`)

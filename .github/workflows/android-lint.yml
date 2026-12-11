@@ -37,8 +37,8 @@ jobs:
         uses: actions/setup-java@v6
         with:
           distribution: temurin
-          # 工程的 sourceCompatibility / jvmTarget 都是 21。
-          java-version: '21'
+          # 工程的 sourceCompatibility / jvmTarget 都是 25。
+          java-version: '25'
 
       # 只读恢复：快照由 verify 作业保存，这里不保存。
       - name: Set up Gradle and restore build cache
