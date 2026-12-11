@@ -1,10 +1,10 @@
 package com.SplashScreenAdvanced.xposedmodule.ui.nativeview
 
+import android.annotation.SuppressLint
 import android.app.Dialog
 import android.content.Intent
 import android.content.res.ColorStateList
 import android.graphics.Typeface
-import android.net.Uri
 import android.os.Bundle
 import android.view.Gravity
 import android.view.View
@@ -16,7 +16,10 @@ import android.widget.Switch
 import android.widget.TextView
 import android.text.InputType
 import androidx.annotation.DrawableRes
+import androidx.core.net.toUri
+import androidx.core.view.isEmpty
 import androidx.core.widget.NestedScrollView
+import java.util.Locale
 import com.SplashScreenAdvanced.xposedmodule.R
 import com.SplashScreenAdvanced.xposedmodule.data.Route
 import com.SplashScreenAdvanced.xposedmodule.data.preference.PreferenceKey
@@ -58,6 +61,7 @@ class NativePageUi(val activity: NativeSettingsActivity, val restored: Bundle?) 
     private var discard: () -> Unit = {}
     private var reloadDraft: () -> Unit = {}
     private var released = false
+    internal val isReleased: Boolean get() = released
     val hasUnsavedChanges get() = dirty()
     fun dp(value: Int) = activity.dp(value)
     fun string(resource: Int, vararg args: Any): String = activity.getString(resource, *args)
@@ -90,7 +94,7 @@ class NativePageUi(val activity: NativeSettingsActivity, val restored: Bundle?) 
             addView(chevron, LinearLayout.LayoutParams(0, 0))
         }
         val controller = SectionExpansionController(card, content, chevron, activity.resources.displayMetrics.density,
-            notifyPositionChanged = { lumen.notifyPositionChanged() })
+            notifyPositionChanged = { lumen.notifyPositionChanged() }, recoil = true)
         var expanded = false
         var settled = false
         bind {
@@ -152,7 +156,7 @@ class NativePageUi(val activity: NativeSettingsActivity, val restored: Bundle?) 
             addView(content, LinearLayout.LayoutParams(-1, -2))
         }
         val controller = SectionExpansionController(card, content, chevron, activity.resources.displayMetrics.density,
-            notifyPositionChanged = { lumen.notifyPositionChanged() })
+            notifyPositionChanged = { lumen.notifyPositionChanged() }, recoil = true)
         var expanded = restored?.getBoolean(key) ?: false
         controller.setExpanded(expanded, animate = false)
         header.isClickable = true
@@ -184,11 +188,11 @@ class NativePageUi(val activity: NativeSettingsActivity, val restored: Bundle?) 
         val outer = activeSection
         activeSection = section
         try { body.build() } finally { activeSection = outer }
-        if (body.childCount == 0) return
+        if (body.isEmpty()) return
         groupCard(body)
         // Groups are told apart by air above the caption (BIL: 20dp above, 6dp below).
         addView(sectionTitle(string(section.titleRes)), LinearLayout.LayoutParams(-1, -2).apply {
-            topMargin = dp(if (childCount == 0) 4 else 18); bottomMargin = dp(8)
+            topMargin = dp(if (isEmpty()) 4 else 18); bottomMargin = dp(8)
         })
         addView(body, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(4) })
     }
@@ -233,7 +237,7 @@ class NativePageUi(val activity: NativeSettingsActivity, val restored: Bundle?) 
             child.background = null
             // The ripple also declares the row's corner to the engine: panels and pages opened from this row grow out of
             // it. A square ripple made every panel start as a sharp rectangle; BIL's rows declare 10dp the same way.
-            if (child is NativeRow) child.foreground = activity.meguviz.own(
+            if (child is NativeRow || child.isClickable) child.foreground = activity.meguviz.own(
                 CoverableRippleDrawable.rounded(palette, dp(GROUPED_ROW_CORNER_DP).toFloat()))
         }
     }
@@ -451,7 +455,7 @@ class NativePageUi(val activity: NativeSettingsActivity, val restored: Bundle?) 
                      anchor: NativeRow? = null, chosen: (Int?) -> Unit) = dialog(title, message, anchor) { dialog, container ->
         val input = engineEditText(EditText(activity).apply {
             inputType = InputType.TYPE_CLASS_NUMBER
-            setText(current?.toString().orEmpty())
+            setText(current?.let { String.format(Locale.ROOT, "%d", it) }.orEmpty())
             setTextColor(palette.textPrimary)
             setSelectAllOnFocus(true)
             setPadding(dp(14), dp(12), dp(14), dp(12))
@@ -491,7 +495,7 @@ class NativePageUi(val activity: NativeSettingsActivity, val restored: Bundle?) 
     }
 
     fun openUrl(url: String) {
-        try { activity.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url))) }
+        try { activity.startActivity(Intent(Intent.ACTION_VIEW, url.toUri())) }
         catch (_: Exception) { activity.toast(R.string.no_browser) }
     }
 
@@ -604,6 +608,7 @@ internal const val INPUT_HEIGHT_DP = 52
 /** Row card: 64dp tall with a one-line title, so a page of switches reads as a list rather than a stack of slabs. */
 private const val ROW_MIN_HEIGHT_DP = 64
 
+@SuppressLint("ViewConstructor")
 open class NativeRow(activity: NativeSettingsActivity, title: String, summary: String?) : LinearLayout(activity) {
     val titleView = TextView(activity).apply {
         text = title; textSize = 16f; setTextColor(activity.lumen.palette.textPrimary)

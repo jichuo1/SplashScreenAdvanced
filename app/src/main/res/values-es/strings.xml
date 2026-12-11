@@ -37,10 +37,6 @@
     <string name="enable_log">Activar registro</string>
     <string name="enable_log_tips">El registro se desactiva automáticamente después de 24 horas</string>
     <string name="hide_icon">Ocultar icono del launcher</string>
-    <string name="blur">Efecto de desenfoque</string>
-    <string name="ui_style">Estilo de interfaz</string>
-    <string name="ui_style_tips">El estilo MIUI mantiene formas hiperelípticas, escala al presionar y desenfoque superior; Material You sigue los colores del fondo de pantalla con esquinas redondeadas, efecto ripple y desplazamiento del sistema.</string>
-    <string name="ui_style_material_you">Material You</string>
     <string name="app_language">Idioma</string>
     <string name="language_follow_system">Seguir el sistema</string>
     <string name="language_zh_cn">简体中文</string>
@@ -54,7 +50,6 @@
     <string name="split_view_tips">En dispositivos de pantalla grande o en horizontal, la app cambia automáticamente a un diseño de dos paneles.</string>
     <string name="min_duration">Duración mínima de la pantalla de inicio</string>
     <string name="min_duration_tips">Nota: esto ralentiza el inicio de las apps. No lo configure salvo que sea necesario.</string>
-    <string name="backup_restore_title">Copia de seguridad y restauración</string>
     <string name="backup">Copia de seguridad de ajustes</string>
     <string name="restore">Restaurar ajustes</string>
     <string name="save_failed">Error al guardar</string>
@@ -144,7 +139,6 @@
     <string name="background_except_title">Lista de exclusión</string>
     <string name="background_image_title">Lista de eliminación</string>
     <string name="force_show_splash_screen_title">Lista de apps</string>
-    <string name="min_duration_title">Duración mínima</string>
     <string name="hide_splash_screen_icon_title">Ocultar icono</string>
     <string name="select_system_apps">Seleccionar apps del sistema</string>
     <string name="clear_selected_apps">Limpiar apps seleccionadas</string>
@@ -158,13 +152,10 @@
     <string name="not_saved_title">Cambios sin guardar</string>
     <string name="not_saved_hint">Sus cambios aún no se han guardado. ¿Descartarlos?</string>
     <string name="set_default_min_duration">Duración mínima predeterminada</string>
-    <string name="min_duration_separate_configuration">Configurar duración mínima por app</string>
-    <string name="set_min_duration">Definir duración mínima de la pantalla de inicio</string>
     <string name="not_set_min_duration">Sin definir</string>
     <string name="set_min_duration_unit">Unidad: ms, rango: 0–2000</string>
 
     <!--颜色配置界面-->
-    <string name="please_select">Mantenga pulsado el icono para tomar un color, o elija abajo:</string>
     <string name="manual_input">Entrada manual</string>
     <string name="manual_input_hint">Introduzca un código de color hexadecimal</string>
     <string name="color_input_invalid">Introduzca un código de color válido</string>
@@ -176,12 +167,9 @@
     <string name="hue">Tono</string>
     <string name="saturation">Saturación</string>
     <string name="value">Luminosidad</string>
-    <string name="undo_modification">Deshacer este cambio</string>
     <string name="reset">Restaurar predeterminado</string>
     <string name="target_color_mode">Modo de destino del color</string>
     <string name="target_color_mode_tips">Elija a qué modo se aplica el color configurado; claro y oscuro se configuran por separado.</string>
-    <string name="target_color_mode_light">Modo claro</string>
-    <string name="target_color_mode_dark">Modo oscuro</string>
 
     <!--关于页面-->
     <string name="version">v%s</string>

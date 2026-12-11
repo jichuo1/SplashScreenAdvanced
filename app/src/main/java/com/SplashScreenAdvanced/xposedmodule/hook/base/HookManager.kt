@@ -4,6 +4,7 @@ import com.SplashScreenAdvanced.xposedmodule.data.preference.PreferenceKey
 import com.SplashScreenAdvanced.xposedmodule.hook.modern.MeguvizHookRuntime
 import com.SplashScreenAdvanced.xposedmodule.hook.utils.RemotePreferences.observe
 import com.SplashScreenAdvanced.xposedmodule.utils.XMLog
+import io.github.jichuo1.meguviz.hook.api.ParameterAccess
 import io.github.libxposed.api.XposedInterface
 import io.github.libxposed.api.XposedModule
 import java.lang.reflect.Constructor
@@ -163,6 +164,35 @@ class HookManager(
                 hookCloseable = when {
                     m is Method && hasConstantReplacement && !hasBeforeHooks && !hasAfterHooks && !hasReplaceHook -> {
                         runtime.installConstant(hookName, m, constantReplacement)
+                    }
+                    m is Method && !hasReplaceHook && !hasBeforeHooks && hasAfterHooks -> {
+                        runtime.installAfter(hookName, m, ParameterAccess.READ_ARGS_VIEW) { inv, res ->
+                            val param = HookParam(inv)
+                            param.phase = HookParam.Phase.AFTER
+                            if (res.hasThrown()) {
+                                param.originalThrowable = res.getThrowable()
+                            } else {
+                                param.result = res.getResult()
+                                param.resultModifiedInAfter = false
+                            }
+                            for (hook in afterHooks) invokeIsolated(hook, param)
+                            if (param.resultModifiedInAfter) {
+                                res.setResult(param.result)
+                            }
+                        }
+                    }
+                    m is Method && !hasReplaceHook && hasBeforeHooks && !hasAfterHooks -> {
+                        runtime.installBefore(hookName, m, ParameterAccess.MUTABLE_ARGS) { inv ->
+                            val param = HookParam(inv)
+                            param.phase = HookParam.Phase.BEFORE
+                            for (hook in beforeHooks) {
+                                invokeIsolated(hook, param)
+                                if (param.intercepted) break
+                            }
+                            if (param.intercepted) {
+                                inv.setEarlyResult(param.result)
+                            }
+                        }
                     }
                     m is Method -> {
                         runtime.installMethod(hookName, m) { inv ->

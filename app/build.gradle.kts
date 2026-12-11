@@ -155,10 +155,6 @@ android {
         checkDependencies = false
         checkTestSources = false
         ignoreTestSources = true
-        // 屏蔽 AppCompat 组件建议等与纯原生 View 架构无关的规则。
-        disable += setOf(
-            "UseSwitchCompatOrMaterialCode",
-        )
     }
 
     compileOptions {
@@ -217,34 +213,23 @@ dependencies {
 
     implementation(libs.meguviz.android.runtime)
     implementation(libs.meguviz.android.window)
-    implementation(libs.meguviz.android.lifecycle) {
-        exclude(group = "androidx.appcompat")
-    }
-    implementation(libs.meguviz.android.resources.loader)
 
     implementation(libs.meguviz.ref.core)
     implementation(libs.meguviz.ref.android)
-    implementation(libs.meguviz.ref.diagnostics)
 
     implementation(libs.dexmeguviz.android)
 
     implementation(libs.meguviz.hook.api)
     implementation(libs.meguviz.hook.core)
-    implementation(libs.meguviz.hook.dsl)
     implementation(libs.meguviz.hook.ref.bridge)
     implementation(libs.meguviz.hook.dex.bridge)
     implementation(libs.meguviz.hook.backend101)
     implementation(libs.meguviz.hook.backend102)
 
     implementation(libs.meguviz.ui.core)
-    implementation(libs.meguviz.ui.widgets)
-    implementation(libs.meguviz.ui.plan)
     implementation(libs.meguviz.ui.text)
     implementation(libs.meguviz.ui.recycler)
-    implementation(libs.meguviz.ui.layouts)
     implementation(libs.meguviz.ui.prewarm)
-    implementation(libs.meguviz.ui.frame.shared)
-    implementation(libs.meguviz.ui.ref.bridge)
     implementation(libs.meguviz.ui.android.bridge)
 
     implementation(libs.meguviz.drawable.core)

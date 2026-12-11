@@ -5,6 +5,7 @@ import android.content.ContentValues
 import android.database.Cursor
 import android.net.Uri
 import android.os.ParcelFileDescriptor
+import androidx.core.net.toUri
 import com.SplashScreenAdvanced.xposedmodule.BuildConfig
 import java.io.FileNotFoundException
 
@@ -47,7 +48,7 @@ class IconCacheProvider : ContentProvider() {
         private const val CODE_ICON = 1
 
         fun uriFor(packageName: String, targetSize: Int): Uri =
-            Uri.parse("content://$AUTHORITY/$PATH_ICON/$packageName").buildUpon()
+            "content://$AUTHORITY/$PATH_ICON/$packageName".toUri().buildUpon()
                 .appendQueryParameter("size", targetSize.toString())
                 .build()
     }

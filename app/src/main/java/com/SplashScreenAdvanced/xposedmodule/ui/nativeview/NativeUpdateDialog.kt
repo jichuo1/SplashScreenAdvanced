@@ -3,8 +3,6 @@ package com.SplashScreenAdvanced.xposedmodule.ui.nativeview
 import android.app.Dialog
 import android.annotation.SuppressLint
 import android.content.Context
-import android.graphics.drawable.GradientDrawable
-import android.graphics.drawable.LayerDrawable
 import android.text.TextUtils
 import android.view.View
 import android.view.WindowInsets
@@ -12,11 +10,9 @@ import android.widget.LinearLayout
 import android.widget.ScrollView
 import androidx.core.view.isGone
 import androidx.core.view.isNotEmpty
-import androidx.core.graphics.ColorUtils
 import com.SplashScreenAdvanced.xposedmodule.R
 import com.SplashScreenAdvanced.xposedmodule.utils.update.GitHubReleaseChecker.ReleaseInfo
 import com.SplashScreenAdvanced.xposedmodule.utils.update.ReleaseNotesSourcePolicy
-import com.lumen.coacervation.engine.motion.modal.LumenModalStyle
 
 /** Only the announcement scrolls: the title and both actions always belong to the fixed card. */
 internal fun NativePageUi.showUpdateDialog(
@@ -26,12 +22,6 @@ internal fun NativePageUi.showUpdateDialog(
 ): Dialog {
     val dialog = Dialog(activity)
     val container = activity.modals.createContainer()
-    // Dense release text needs a readable backing even when the dialog cannot sample another window.
-    val backing = GradientDrawable().apply {
-        cornerRadius = LumenModalStyle().cornerRadiusDp * activity.resources.displayMetrics.density
-        setColor(ColorUtils.setAlphaComponent(palette.surface, 235))
-    }
-    container.background = LayerDrawable(arrayOf(backing, checkNotNull(container.background)))
     val name = release.displayName + if (release.prerelease) " " + string(R.string.update_prerelease_badge) else ""
     container.addView(text(string(R.string.update_new_version, name), 20f, bold = true).apply {
         maxLines = 3

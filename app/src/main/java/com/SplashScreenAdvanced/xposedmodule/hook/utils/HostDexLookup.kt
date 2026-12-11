@@ -5,7 +5,6 @@ import com.SplashScreenAdvanced.xposedmodule.utils.XMLog
 import io.github.jichuo1.dexmeguviz.AndroidApkSources
 import io.github.jichuo1.dexmeguviz.ApkFdLimits
 import io.github.jichuo1.dexmeguviz.ApkMetadataPlan
-import io.github.jichuo1.dexmeguviz.MethodBatchQuery
 import io.github.jichuo1.dexmeguviz.MethodPredicate
 import io.github.jichuo1.dexmeguviz.MethodQuery
 import io.github.jichuo1.dexmeguviz.MethodTextField
@@ -19,7 +18,7 @@ import java.util.Properties
 
 /**
  * 宿主类查找：先走零 JNI 的 AOSP/OEM 类名直查与持久 Stamp 缓存，仅在类名失效时通过
- * `DexMeguviz 1.2.0` (`AndroidApkSources` + `MethodBatchQuery` + `DexRefHookBridge`) +
+ * `DexMeguviz 1.2.0` (`AndroidApkSources` + `DexRefHookBridge.queryAndBindBatch`) +
  * `MeguvizRef AndroidEnvironment` 静态扫描 DEX 并写回真实类名。
  */
 object HostDexLookup {
@@ -106,8 +105,8 @@ object HostDexLookup {
             val queryBytes = branch.toQueryIrBytes()
             for (path in paths) {
                 val snapshot = openSnapshotLocked(path) ?: continue
-                val batchResult = try {
-                    MethodBatchQuery.execute(snapshot, arrayOf(queryBytes), MIB, 1_000_000L)
+                val queryBatch = try {
+                    DexRefHookBridge.queryAndBindBatch(snapshot, arrayOf(queryBytes), cl, 32, MIB, 1_000_000L)
                 } catch (e: UnsatisfiedLinkError) {
                     nativeUnavailable = true
                     XMLog.w { "DexMeguviz native unavailable: ${e.message}" }
@@ -121,22 +120,35 @@ object HostDexLookup {
                     null
                 } ?: continue
 
-                if (batchResult.size() == 0) continue
-                val result = batchResult.get(0)
-                if (result.candidateCount() == 0) continue
+                val candidates = queryBatch.bindings().queries().firstOrNull()?.candidates().orEmpty()
+                if (candidates.isEmpty()) continue
 
-                // 通过 DexRefHookBridge 做可控样本校验与归属绑定
-                runCatching { DexRefHookBridge.bind(result, cl, 16) }
+                val hint = branch.classNameContains
+                val verifier = branch.verify
+                val fallbackOwners = ArrayList<String>()
 
-                val count = minOf(result.candidateCount(), 32)
-                for (i in 0 until count) {
-                    val ownerDesc = result.candidate(i).owner ?: continue
+                for (binding in candidates) {
+                    if (binding.status() == DexRefHookBridge.Status.BOUND) {
+                        val boundClass = binding.method()?.declaringClass
+                        if (boundClass != null) {
+                            val className = boundClass.name
+                            val simpleName = className.substringAfterLast('.')
+                            if (hint == null || simpleName.contains(hint) || className.contains(hint)) {
+                                if (verifier == null || runCatching { verifier(boundClass) }.getOrDefault(false)) {
+                                    return boundClass
+                                }
+                            }
+                            continue
+                        }
+                    }
+                    binding.candidate()?.owner?.let(fallbackOwners::add)
+                }
+
+                for (ownerDesc in fallbackOwners) {
                     val className = dexOwnerToClassName(ownerDesc)
                     val simpleName = className.substringAfterLast('.')
-                    val hint = branch.classNameContains
                     if (hint != null && !simpleName.contains(hint) && !className.contains(hint)) continue
                     val candidateClass = className.toClassOrNull(loader = cl) ?: continue
-                    val verifier = branch.verify
                     if (verifier == null || runCatching { verifier(candidateClass) }.getOrDefault(false)) {
                         return candidateClass
                     }

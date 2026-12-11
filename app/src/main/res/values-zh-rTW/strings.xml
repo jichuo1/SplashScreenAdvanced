@@ -37,10 +37,6 @@
     <string name="enable_log">啟用日誌</string>
     <string name="enable_log_tips">啟用日誌 24 小時後自動關閉</string>
     <string name="hide_icon">隱藏桌面圖示</string>
-    <string name="blur">模糊效果</string>
-    <string name="ui_style">介面風格</string>
-    <string name="ui_style_tips">MIUI 風格保留超橢圓、按壓縮放與頂部模糊；Material You 跟隨桌布取色，並使用圓角、漣漪與系統捲動效果。</string>
-    <string name="ui_style_material_you">Material You</string>
     <string name="app_language">語言</string>
     <string name="language_follow_system">跟隨系統</string>
     <string name="language_zh_cn">简体中文</string>
@@ -54,7 +50,6 @@
     <string name="split_view_tips">在大螢幕裝置上或橫向顯示時，應用程式將自動切換為雙面板版面。</string>
     <string name="min_duration">遮罩最小持續時間</string>
     <string name="min_duration_tips">注意：設定此參數會拖慢應用程式啟動時間。如無特殊需求，則不應設定此項。</string>
-    <string name="backup_restore_title">備份與還原</string>
     <string name="backup">備份設定項目</string>
     <string name="restore">還原設定項目</string>
     <string name="save_failed">儲存失敗</string>
@@ -144,7 +139,6 @@
     <string name="background_except_title">排除清單</string>
     <string name="background_image_title">移除清單</string>
     <string name="force_show_splash_screen_title">應用程式清單</string>
-    <string name="min_duration_title">最小持續時間</string>
     <string name="hide_splash_screen_icon_title">隱藏圖示</string>
     <string name="select_system_apps">選取系統應用程式</string>
     <string name="clear_selected_apps">清除已選取應用程式</string>
@@ -158,13 +152,10 @@
     <string name="not_saved_title">設定未儲存</string>
     <string name="not_saved_hint">變更的設定項目尚未儲存，你確定要捨棄修改嗎</string>
     <string name="set_default_min_duration">預設最小持續時間</string>
-    <string name="min_duration_separate_configuration">單獨設定應用程式最小持續時間</string>
-    <string name="set_min_duration">設定遮罩最小持續時間</string>
     <string name="not_set_min_duration">未設定</string>
     <string name="set_min_duration_unit">單位：毫秒，範圍：0–2000</string>
 
     <!--颜色配置界面-->
-    <string name="please_select">長按圖示取色或選擇下列顏色：</string>
     <string name="manual_input">手動輸入</string>
     <string name="manual_input_hint">請輸入 16 進位顏色代碼</string>
     <string name="color_input_invalid">請輸入正確的顏色代碼</string>
@@ -176,12 +167,9 @@
     <string name="hue">色相</string>
     <string name="saturation">飽和度</string>
     <string name="value">明度</string>
-    <string name="undo_modification">復原本次修改</string>
     <string name="reset">還原預設</string>
     <string name="target_color_mode">顏色生效模式</string>
     <string name="target_color_mode_tips">選擇設定的顏色模式，淺色與深色模式需要分別設定。</string>
-    <string name="target_color_mode_light">淺色模式</string>
-    <string name="target_color_mode_dark">深色模式</string>
 
     <!--关于页面-->
     <string name="version">v%s</string>

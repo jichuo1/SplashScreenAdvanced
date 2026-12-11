@@ -1,5 +1,6 @@
 package com.SplashScreenAdvanced.xposedmodule.ui.component
 
+import android.annotation.SuppressLint
 import android.graphics.Rect
 import android.os.Bundle
 import android.text.Editable
@@ -7,11 +8,13 @@ import android.text.TextWatcher
 import android.util.Log
 import android.view.View
 import android.view.ViewGroup
+import android.widget.Button
 import android.widget.CheckBox
 import android.widget.EditText
 import android.widget.FrameLayout
 import android.widget.ImageView
 import android.widget.LinearLayout
+import androidx.core.view.isNotEmpty
 import androidx.recyclerview.widget.DiffUtil
 import androidx.recyclerview.widget.LinearLayoutManager
 import androidx.recyclerview.widget.RecyclerView
@@ -33,6 +36,7 @@ import com.SplashScreenAdvanced.xposedmodule.utils.toMap
 import com.SplashScreenAdvanced.xposedmodule.utils.toSet
 import com.SplashScreenAdvanced.xposedmodule.utils.toast
 import com.lumen.coacervation.engine.interaction.ElasticInteractionController
+import com.lumen.coacervation.engine.widget.CoverableRippleDrawable
 import io.github.jichuo1.meguviz.ui.recycler.UiListAdapter
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -107,7 +111,7 @@ fun NativePageUi.appList(
     // Fixed header (search, tools, options, hint) on an 8dp rhythm above the list; the list scrolls in its own viewport.
     val root = column().apply { setPadding(dp(16), dp(8), dp(16), 0) }
     fun LinearLayout.addBlock(view: View, height: Int = -2) =
-        addView(view, LinearLayout.LayoutParams(-1, height).apply { if (childCount > 0) topMargin = dp(8) })
+        addView(view, LinearLayout.LayoutParams(-1, height).apply { if (isNotEmpty()) topMargin = dp(8) })
 
     val search = engineEditText(EditText(activity).apply {
         id = R.id.native_search
@@ -170,34 +174,36 @@ fun NativePageUi.appList(
             clipToPadding = false
         }
         top.addView(search, LinearLayout.LayoutParams(0, dp(INPUT_HEIGHT_DP), 1f))
+        lateinit var menuButton: Button
+        menuButton = button("⋯") {
+            dialog(string(R.string.select_system_apps), anchor = menuButton) { dialog, container ->
+                dialogActions(
+                    container,
+                    button(string(R.string.select_system_apps)) {
+                        activity.modals.dismiss(dialog, container) {
+                            if (requireModule()) {
+                                draft.checked.addAll(apps.filter { it.isSystemApp }.map { it.packageName })
+                                filter()
+                            }
+                        }
+                    },
+                    button(string(R.string.clear_selected_apps)) {
+                        activity.modals.dismiss(dialog, container) {
+                            if (requireModule()) {
+                                draft.checked.clear()
+                                filter()
+                            }
+                        }
+                    },
+                    stacked = true,
+                )
+            }
+        }.apply {
+            contentDescription = string(R.string.select_system_apps)
+            setPadding(0, 0, 0, 0)
+        }
         top.addView(
-            button("⋯") {
-                dialog(string(R.string.select_system_apps)) { dialog, container ->
-                    dialogActions(
-                        container,
-                        button(string(R.string.select_system_apps)) {
-                            activity.modals.dismiss(dialog, container) {
-                                if (requireModule()) {
-                                    draft.checked.addAll(apps.filter { it.isSystemApp }.map { it.packageName })
-                                    filter()
-                                }
-                            }
-                        },
-                        button(string(R.string.clear_selected_apps)) {
-                            activity.modals.dismiss(dialog, container) {
-                                if (requireModule()) {
-                                    draft.checked.clear()
-                                    filter()
-                                }
-                            }
-                        },
-                        stacked = true,
-                    )
-                }
-            }.apply {
-                contentDescription = string(R.string.select_system_apps)
-                setPadding(0, 0, 0, 0)
-            },
+            menuButton,
             LinearLayout.LayoutParams(dp(INPUT_HEIGHT_DP), dp(INPUT_HEIGHT_DP)).apply { marginStart = dp(8) },
         )
         root.addBlock(top)
@@ -276,7 +282,7 @@ fun NativePageUi.appList(
         // The engine re-places glass rows while they scroll, as it does for page scrollers.
         addOnScrollListener(object : RecyclerView.OnScrollListener() {
             override fun onScrolled(recyclerView: RecyclerView, dx: Int, dy: Int) {
-                lumen.notifyScrollPositionChanged(recyclerView)
+                if (!isReleased) lumen.notifyScrollPositionChanged(recyclerView)
             }
         })
     }
@@ -431,12 +437,16 @@ fun NativePageUi.appList(
     return root
 }
 
+@SuppressLint("ViewConstructor")
 private class NativeAppRow(ui: NativePageUi, colorBrowsing: Boolean) : NativeRow(ui.activity, "", "") {
     val icon = ImageView(ui.activity)
     val toggle = ui.engineCheckBox(CheckBox(ui.activity))
 
     init {
         background = ui.lumen.cardBackground(ui.palette.surfaceVariant, 16f)
+        foreground = ui.activity.meguviz.own(CoverableRippleDrawable.rounded(ui.palette, ui.dp(16).toFloat()))
+        clipChildren = false
+        clipToPadding = false
         // Denser than a settings row: the icon carries the row, so 12dp vertical padding is enough.
         setPaddingRelative(ui.dp(14), ui.dp(12), ui.dp(14), ui.dp(12))
         minimumHeight = ui.dp(68)

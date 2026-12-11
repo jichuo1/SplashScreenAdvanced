@@ -87,26 +87,15 @@ class AppMemoryDomains(context: Context) {
     }
 
     /**
-     * 在托管原生 Arena 中以零堆膨胀方式校验/暂存一帧字节负载；若底层域处于高压或不可用则安全降级。
+     * 释放托管内存域与 API 17+ 预算观察者资源。
      */
-    fun stageBytes(bytes: ByteArray): Boolean {
-        if (bytes.isEmpty() || bytes.size > ARENA_BUDGET_BYTES) return true
-        return runCatching {
-            worker.submit<Boolean> {
-                synchronized(lock) {
-                    val arena = ensureArenaLocked() ?: return@submit false
-                    val alloc = arena.allocate(bytes.size.toLong(), ALIGNMENT)
-                    try {
-                        alloc.borrowWrite(0L, bytes.size.toLong()).use { lease ->
-                            lease.write(0L, bytes, 0, bytes.size)
-                        }
-                        true
-                    } finally {
-                        alloc.close()
-                    }
-                }
-            }.get(800, TimeUnit.MILLISECONDS)
-        }.getOrDefault(false)
+    fun close() {
+        synchronized(lock) {
+            runCatching { budgetObserver?.close() }
+            budgetObserver = null
+            closeLocked()
+        }
+        runCatching { worker.shutdownNow() }
     }
 
     /** 响应公平内存或系统 TRIM/LOW_MEMORY 信号，收敛托管工作区预算 */
@@ -135,7 +124,7 @@ class AppMemoryDomains(context: Context) {
         runCatching { backend?.close() }
         backend = null
         pressure = null
-        runCatching { domain?.beginClose() }
+        runCatching { domain?.close() }
         domain = null
     }
 
@@ -144,6 +133,5 @@ class AppMemoryDomains(context: Context) {
         private const val ARENA_BUDGET_BYTES = 4L * 1024L * 1024L
         private const val ARENA_CHUNK_BYTES = 256L * 1024L
         private const val MODERATE_BUDGET_BYTES = 1L * 1024L * 1024L
-        private const val ALIGNMENT = 64L
     }
 }

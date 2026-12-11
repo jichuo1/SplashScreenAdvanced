@@ -2,6 +2,7 @@ package com.SplashScreenAdvanced.xposedmodule.utils.sr
 
 import android.content.Context
 import android.graphics.Bitmap
+import androidx.core.graphics.createBitmap
 import com.SplashScreenAdvanced.xposedmodule.utils.XMLog
 
 /**
@@ -69,7 +70,7 @@ internal object NcnnSr {
     @Synchronized
     fun enhance(src: Bitmap): Bitmap? {
         if (state <= 0 || src.width <= 0 || src.height <= 0) return null
-        val dst = Bitmap.createBitmap(src.width * 2, src.height * 2, Bitmap.Config.ARGB_8888)
+        val dst = createBitmap(src.width * 2, src.height * 2)
         val ok = runCatching { nativeEnhance(src, dst) }.getOrElse {
             XMLog.e(t = it) { "NcnnSr: enhance failed" }
             false

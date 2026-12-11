@@ -142,9 +142,11 @@ object AndroidHooker {
             Preferences.Display.FORCE_ENABLE_SPLASH_SCREEN.get()
         }
 
+        val diag = runtime.diagnosticsSummary()
         XMLog.i {
             "[Android] installHooks finished: backend=${runtime.backendId}, resolved=$resolvedCount" +
-                if (unresolvedNames.isEmpty()) "" else ", unresolved=${unresolvedNames.joinToString()}"
+                (if (unresolvedNames.isEmpty()) "" else ", unresolved=${unresolvedNames.joinToString()}") +
+                if (diag.isEmpty()) "" else ", $diag"
         }
 
         if ("getStartingWindowType" in unresolvedNames) {

@@ -1,5 +1,7 @@
 package com.SplashScreenAdvanced.xposedmodule.ui.component
 
+import android.annotation.SuppressLint
+import android.content.Context
 import android.content.res.ColorStateList
 import android.graphics.Color
 import android.graphics.Canvas
@@ -15,6 +17,8 @@ import android.widget.FrameLayout
 import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.Magnifier
+import androidx.core.graphics.ColorUtils
+import androidx.core.graphics.toColorInt
 import androidx.palette.graphics.Palette
 import com.SplashScreenAdvanced.xposedmodule.R
 import com.SplashScreenAdvanced.xposedmodule.data.preference.Preferences
@@ -25,6 +29,8 @@ import com.SplashScreenAdvanced.xposedmodule.ui.nativeview.ROW_GAP_DP
 import com.SplashScreenAdvanced.xposedmodule.ui.nativeview.engineEditText
 import com.SplashScreenAdvanced.xposedmodule.ui.nativeview.engineSlider
 import com.lumen.coacervation.engine.motion.pager.LumenPageScrollView
+import com.lumen.coacervation.engine.widget.LumenSegmentScrubBar
+import com.lumen.coacervation.engine.widget.NavigationBarColors
 import com.SplashScreenAdvanced.xposedmodule.utils.toMap
 import com.SplashScreenAdvanced.xposedmodule.utils.toSet
 import com.SplashScreenAdvanced.xposedmodule.utils.toast
@@ -58,8 +64,9 @@ private fun NativePageUi.colorEditor(config: AppColorConfig): View {
     val scroll = LumenPageScrollView(activity, onUserScroll = { activity.cancelReveal() }, onContentTouch = {}).apply {
         addView(content)
         clipToPadding = false
-        onScrollPositionChanged = { view -> lumen.notifyScrollPositionChanged(view) }
+        onScrollPositionChanged = { view -> if (!isReleased) lumen.notifyScrollPositionChanged(view) }
     }
+    activity.registerDetailScroll(scroll, managePadding = false)
     root.addView(scroll, LinearLayout.LayoutParams(-1, 0, 1f))
     stageChanges({ color != config.getDefaultBGColor(dark) }, { color = config.getDefaultBGColor(dark); Color.colorToHSV(color, hsv); refresh() })
     addStateWriter { it.putBoolean("colorDark", dark); it.putInt("color", color); it.putFloatArray("colorHsv", hsv.clone()); it.putInt("scrollY", scroll.scrollY) }
@@ -68,18 +75,19 @@ private fun NativePageUi.colorEditor(config: AppColorConfig): View {
     val previewFill = GradientDrawable().apply {
         cornerRadius = dp(20).toFloat()
         setColor(color)
-        setStroke(dp(1), androidx.core.graphics.ColorUtils.setAlphaComponent(palette.textPrimary, 0x1F))
+        setStroke(dp(1), ColorUtils.setAlphaComponent(palette.textPrimary, 0x1F))
     }
     val preview = FrameLayout(activity).apply {
         background = previewFill
         clipToOutline = true
-        addView(ImageView(activity).apply {
+        addView(MagnifierImageView(activity).apply {
             setImageBitmap(config.appIcon)
             tag = ElasticInteractionController.EXCLUDED_TAG
             val magnifier = Magnifier.Builder(this).setSize(dp(100), dp(100)).setInitialZoom(5f).build()
+            var detached = false
             setOnTouchListener { view, event ->
                 when (event.actionMasked) {
-                    MotionEvent.ACTION_DOWN, MotionEvent.ACTION_MOVE -> {
+                    MotionEvent.ACTION_DOWN, MotionEvent.ACTION_MOVE -> if (!detached) {
                         view.parent.requestDisallowInterceptTouchEvent(true)
                         magnifier.show(event.x, event.y, event.x, event.y - dp(80))
                     }
@@ -91,8 +99,8 @@ private fun NativePageUi.colorEditor(config: AppColorConfig): View {
                 true
             }
             addOnAttachStateChangeListener(object : View.OnAttachStateChangeListener {
-                override fun onViewAttachedToWindow(view: View) = Unit
-                override fun onViewDetachedFromWindow(view: View) { magnifier.dismiss() }
+                override fun onViewAttachedToWindow(view: View) { detached = false }
+                override fun onViewDetachedFromWindow(view: View) { detached = true; magnifier.dismiss() }
             })
         }, FrameLayout.LayoutParams(dp(72), dp(72), android.view.Gravity.CENTER))
     }
@@ -113,12 +121,10 @@ private fun NativePageUi.colorEditor(config: AppColorConfig): View {
                 palette.getDarkMutedColor(0)).distinct().filter { it != 0 }
         }
         colors.forEach { sample ->
+            val hexLabel = String.format(Locale.ROOT, "#%06X", sample and 0xFFFFFF)
             swatches.addView(View(activity).apply {
-                contentDescription = "#%06X".format(Locale.ROOT, sample and 0xFFFFFF)
-                background = GradientDrawable().apply {
-                    shape = GradientDrawable.OVAL; setColor(sample)
-                    setStroke(dp(1), androidx.core.graphics.ColorUtils.setAlphaComponent(palette.textPrimary, 0x1F))
-                }
+                contentDescription = hexLabel
+                background = activity.meguviz.oval(sample, ColorUtils.setAlphaComponent(palette.textPrimary, 0x1F), 1f)
                 setOnClickListener { applyColor(sample) }
             }, LinearLayout.LayoutParams(dp(36), dp(36)).apply { marginEnd = dp(12) })
         }
@@ -134,7 +140,7 @@ private fun NativePageUi.colorEditor(config: AppColorConfig): View {
             dialog(string(R.string.manual_input), string(R.string.manual_input_hint), anchor) { dialog, body ->
                 val input = engineEditText(EditText(activity).apply {
                     inputType = InputType.TYPE_CLASS_TEXT
-                    setText("%06X".format(Locale.ROOT, color and 0xFFFFFF)); setSelectAllOnFocus(true)
+                    setText(String.format(Locale.ROOT, "%06X", color and 0xFFFFFF)); setSelectAllOnFocus(true)
                     setTextColor(palette.textPrimary)
                     isSingleLine = true
                     setPadding(dp(16), 0, dp(16), 0)
@@ -143,13 +149,13 @@ private fun NativePageUi.colorEditor(config: AppColorConfig): View {
                 dialogActions(body,
                     button(string(R.string.button_cancel)) { activity.modals.dismiss(dialog, body) },
                     button(string(android.R.string.ok), filled = true) {
-                        val value = runCatching { Color.parseColor("#" + input.text.toString().trim().removePrefix("#")) }.getOrNull()
+                        val value = runCatching { ("#" + input.text.toString().trim().removePrefix("#")).toColorInt() }.getOrNull()
                         if (value == null) input.error = string(R.string.color_input_invalid)
                         else activity.modals.dismiss(dialog, body) { applyColor(value) }
                     })
             }
         }
-        bind { manual.valueView.text = "#%06X".format(Locale.ROOT, color and 0xFFFFFF) }
+        bind { manual.valueView.text = String.format(Locale.ROOT, "#%06X", color and 0xFFFFFF) }
         addSetting(manual)
         addSetting(action(string(R.string.reset), moduleRequired = false) {
             if (config.isConfiguringOverallBGColor) {
@@ -163,29 +169,33 @@ private fun NativePageUi.colorEditor(config: AppColorConfig): View {
         })
         val rgb = column()
         val hsvControls = column()
-        // A two-way segmented switch: the active colour space sits on the selected surface, like a choice in a dialog.
-        val tabs = LinearLayout(activity).apply { clipChildren = false; clipToPadding = false }
+        // A two-way segmented scrubber with LCE 1.6.5 cooperative elasticity and surface transform sync.
         var hsvShown = restored?.getBoolean("colorHsvShown") ?: false
         addStateWriter { it.putBoolean("colorHsvShown", hsvShown) }
-        fun segment(label: Int, hsvSegment: Boolean) = android.widget.TextView(activity).apply {
-            text = string(label)
-            textSize = 15f
-            gravity = android.view.Gravity.CENTER
-            isClickable = true
-            setOnClickListener { hsvShown = hsvSegment; refresh() }
-        }
-        val rgbTab = segment(R.string.rgb_color_space, false)
-        val hsvTab = segment(R.string.hsv_color_space, true)
-        tabs.addView(rgbTab, LinearLayout.LayoutParams(0, dp(44), 1f))
-        tabs.addView(hsvTab, LinearLayout.LayoutParams(0, dp(44), 1f).apply { marginStart = dp(8) })
-        bind {
+        fun syncColorSpace() {
             rgb.visibility = if (hsvShown) View.GONE else View.VISIBLE
             hsvControls.visibility = if (hsvShown) View.VISIBLE else View.GONE
-            listOf(rgbTab to !hsvShown, hsvTab to hsvShown).forEach { (tab, selected) ->
-                lumen.styleSelectionControl(tab, 14f, selected)
-                tab.setTextColor(if (selected) palette.primary else palette.textSecondary)
-            }
         }
+        val tabs = LumenSegmentScrubBar(activity, null).apply {
+            tag = ElasticInteractionController.COOPERATIVE_TAG
+            onVisualMovement = { changed -> lumen.notifySurfaceTransformChanged(changed) }
+            configure(
+                labels = listOf(string(R.string.rgb_color_space), string(R.string.hsv_color_space)),
+                colors = NavigationBarColors(
+                    text = palette.textSecondary,
+                    selectedText = palette.primary,
+                    highlight = palette.primary,
+                ),
+                thumbBackground = lumen.chromeOverlayBackground(palette.surface, 12f, selected = true),
+                trackBackground = lumen.cardBackground(palette.surfaceVariant, 14f),
+                selectedIndex = if (hsvShown) 1 else 0,
+                onSelect = { index ->
+                    hsvShown = index == 1
+                    syncColorSpace()
+                },
+            )
+        }
+        syncColorSpace()
         addView(tabs, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(8); bottomMargin = dp(12) })
         val fields = listOf(R.string.rgb_r, R.string.rgb_g, R.string.rgb_b)
         fields.forEachIndexed { index, title ->
@@ -247,9 +257,22 @@ private fun NativePageUi.channel(title: Int, maximum: Int, current: () -> Int, c
         setOnValueChangeListener { _, value, fromUser -> if (fromUser) changed(value.toInt()) }
     }
     addView(seek, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(6) })
-    bind { seek.setValue(current().coerceIn(0, maximum).toFloat(), animate = false); reading.text = "${current()} / $maximum" }
+    bind {
+        val currentValue = current().coerceIn(0, maximum)
+        seek.setValue(currentValue.toFloat(), animate = false)
+        reading.text = String.format(Locale.getDefault(), "%d / %d", currentValue, maximum)
+    }
 }
 
+@SuppressLint("ViewConstructor")
+private class MagnifierImageView(context: Context) : ImageView(context) {
+    override fun performClick(): Boolean {
+        super.performClick()
+        return true
+    }
+}
+
+@SuppressLint("ViewConstructor")
 private class SaturationValueView(ui: NativePageUi, private val changed: (Float, Float) -> Unit) : View(ui.activity) {
     private val paint = Paint(Paint.ANTI_ALIAS_FLAG)
     private val marker = Paint(Paint.ANTI_ALIAS_FLAG).apply {

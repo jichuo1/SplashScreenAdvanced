@@ -228,6 +228,7 @@ class IconScanService : Service() {
      * 读取同一资源, 保证离线产物的尺寸与运行期一致（不一致会被 Provider 的尺寸校验拦下, 只是
      * 退回实时路径而不会出错）。
      */
+    @android.annotation.SuppressLint("DiscouragedApi")
     private fun targetIconSizePx(): Int {
         val res = Resources.getSystem()
         val id = res.getIdentifier("starting_surface_icon_size", "dimen", "android")

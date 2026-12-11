@@ -1,7 +1,9 @@
 package com.SplashScreenAdvanced.xposedmodule.fairmemory
 
+import android.annotation.SuppressLint
 import android.content.Context
 import androidx.annotation.MainThread
+import androidx.core.content.edit
 import com.SplashScreenAdvanced.xposedmodule.data.Route
 import com.SplashScreenAdvanced.xposedmodule.ui.nativeview.NativeSettingsActivity
 import java.util.Collections
@@ -58,22 +60,23 @@ object FairMemorySessionStore {
         }
     }
 
+    @SuppressLint("ApplySharedPref")
     fun persistForKill(context: Context) {
         context.applicationContext
             .getSharedPreferences(PREFS, Context.MODE_PRIVATE)
-            .edit()
-            .putBoolean(KEY_PENDING, true)
-            .putBoolean(KEY_PENDING_HOME_TAB, true)
-            .putString(KEY_TOKEN, currentToken)
-            .putInt(KEY_HOME_TAB, currentHomeTab)
-            .commit()
+            .edit(commit = true) {
+                putBoolean(KEY_PENDING, true)
+                putBoolean(KEY_PENDING_HOME_TAB, true)
+                putString(KEY_TOKEN, currentToken)
+                putInt(KEY_HOME_TAB, currentHomeTab)
+            }
     }
 
     fun consumeRestoreBackStack(context: Context): List<Route> {
         val prefs = context.applicationContext
             .getSharedPreferences(PREFS, Context.MODE_PRIVATE)
         if (!prefs.getBoolean(KEY_PENDING, false)) return listOf(Route.Main)
-        prefs.edit().putBoolean(KEY_PENDING, false).apply()
+        prefs.edit { putBoolean(KEY_PENDING, false) }
         return restoreBackStackFromToken(prefs.getString(KEY_TOKEN, null))
     }
 
@@ -81,7 +84,7 @@ object FairMemorySessionStore {
         val prefs = context.applicationContext
             .getSharedPreferences(PREFS, Context.MODE_PRIVATE)
         if (!prefs.getBoolean(KEY_PENDING_HOME_TAB, false)) return 0
-        prefs.edit().putBoolean(KEY_PENDING_HOME_TAB, false).apply()
+        prefs.edit { putBoolean(KEY_PENDING_HOME_TAB, false) }
         return prefs.getInt(KEY_HOME_TAB, 0).coerceAtLeast(0)
     }
 }

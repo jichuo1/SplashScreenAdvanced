@@ -3,7 +3,9 @@ package com.SplashScreenAdvanced.xposedmodule.hook.modern
 import com.SplashScreenAdvanced.xposedmodule.hook.utils.ReflectCache
 import com.SplashScreenAdvanced.xposedmodule.hook.utils.clearMemberLookupCache
 import com.SplashScreenAdvanced.xposedmodule.utils.XMLog
+import io.github.jichuo1.meguviz.hook.api.AfterCallback
 import io.github.jichuo1.meguviz.hook.api.AroundCallback
+import io.github.jichuo1.meguviz.hook.api.BeforeCallback
 import io.github.jichuo1.meguviz.hook.api.ErrorPolicy
 import io.github.jichuo1.meguviz.hook.api.HookId
 import io.github.jichuo1.meguviz.hook.api.HookOwner
@@ -41,6 +43,7 @@ import java.util.concurrent.atomic.AtomicLong
 class MeguvizHookRuntime {
     private val module: XposedModule?
     private val backend: HookBackend
+    private val diagnosticsSink = BoundedDiagnosticsSink(64)
     private val environment: HookEnvironment
     private val directInstaller: ((Constructor<*>, XposedInterface.Hooker) -> AutoCloseable)?
     private val lock = Any()
@@ -59,7 +62,7 @@ class MeguvizHookRuntime {
         this.environment = HookEnvironment.create(
             backend,
             MeguvizRefMemberResolver(),
-            BoundedDiagnosticsSink(64),
+            diagnosticsSink,
         )
         this.directInstaller = null
     }
@@ -74,12 +77,28 @@ class MeguvizHookRuntime {
         this.environment = HookEnvironment.create(
             backend,
             MeguvizRefMemberResolver(),
-            BoundedDiagnosticsSink(64),
+            diagnosticsSink,
         )
         this.directInstaller = directInstaller
     }
 
     val backendId: String get() = backend.id()
+
+    /** 返回来自 `BoundedDiagnosticsSink` 的诊断摘要；无事件时返回空串。 */
+    fun diagnosticsSummary(): String {
+        val events = diagnosticsSink.events()
+        val dropped = diagnosticsSink.droppedCount()
+        if (events.isEmpty() && dropped <= 0L) return ""
+        return buildString {
+            append("diagEvents=").append(events.size)
+            if (dropped > 0L) append(", diagDropped=").append(dropped)
+            val last = events.lastOrNull()
+            if (last != null) {
+                append(", last=").append(last.kind()).append(':').append(last.id().value())
+                last.message()?.takeIf { it.isNotBlank() }?.let { append(" (").append(it).append(')') }
+            }
+        }
+    }
 
     /** 安装零拷贝常量返回 Hook，走 MeguvizHook FusedConstantDispatchChannel / ConstantDispatchChannel */
     fun installConstant(id: String, method: Method, constantValue: Any?): AutoCloseable {
@@ -87,6 +106,38 @@ class MeguvizHookRuntime {
         val spec = HookSpec.Builder(hookId, HookOwner.of(OWNER), TargetSpec.ofMember(method))
             .errorPolicy(if (module != null) ErrorPolicy.FRAMEWORK_PROTECTIVE else ErrorPolicy.PROPAGATE)
             .replaceConstant(constantValue)
+            .build()
+        return installSpec(hookId, spec)
+    }
+
+    /** 安装单阶段 Before Hook（支持可变入参与提前短路返回值），避免 AROUND 帧分配。 */
+    fun installBefore(
+        id: String,
+        method: Method,
+        access: ParameterAccess = ParameterAccess.MUTABLE_ARGS,
+        callback: BeforeCallback,
+    ): AutoCloseable {
+        val hookId = nextHookId(id, method)
+        val spec = HookSpec.Builder(hookId, HookOwner.of(OWNER), TargetSpec.ofMember(method))
+            .access(access)
+            .errorPolicy(if (module != null) ErrorPolicy.FRAMEWORK_PROTECTIVE else ErrorPolicy.PROPAGATE)
+            .before(callback)
+            .build()
+        return installSpec(hookId, spec)
+    }
+
+    /** 安装单阶段 After Hook（默认使用零拷贝 `READ_ARGS_VIEW`），避免 AROUND 帧分配。 */
+    fun installAfter(
+        id: String,
+        method: Method,
+        access: ParameterAccess = ParameterAccess.READ_ARGS_VIEW,
+        callback: AfterCallback,
+    ): AutoCloseable {
+        val hookId = nextHookId(id, method)
+        val spec = HookSpec.Builder(hookId, HookOwner.of(OWNER), TargetSpec.ofMember(method))
+            .access(access)
+            .errorPolicy(if (module != null) ErrorPolicy.FRAMEWORK_PROTECTIVE else ErrorPolicy.PROPAGATE)
+            .after(callback)
             .build()
         return installSpec(hookId, spec)
     }

@@ -54,9 +54,14 @@ private fun NativePageUi.statusCard(): NativeRow {
         }
         status.titleView.text = string(type.stateTextRes)
         status.summaryView.visibility = View.VISIBLE
-        status.summaryView.text = string(R.string.module_version, BuildConfig.VERSION_NAME) +
-            if (ui.moduleActive) System.lineSeparator() +
-                string(R.string.xposed_framework_version, ui.xposedFrameworkName, ui.xposedApiVersion) else ""
+        val summary = buildString {
+            append(string(R.string.module_version, BuildConfig.VERSION_NAME))
+            if (ui.moduleActive) {
+                append(System.lineSeparator())
+                append(string(R.string.xposed_framework_version, ui.xposedFrameworkName, ui.xposedApiVersion))
+            }
+        }
+        status.summaryView.text = summary
     }
     return status
 }

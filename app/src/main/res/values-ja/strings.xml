@@ -37,10 +37,6 @@
     <string name="enable_log">ログを有効化</string>
     <string name="enable_log_tips">ログは 24 時間後に自動的に無効になります</string>
     <string name="hide_icon">ランチャーアイコンを非表示</string>
-    <string name="blur">ぼかし効果</string>
-    <string name="ui_style">UI スタイル</string>
-    <string name="ui_style_tips">MIUI スタイルは超楕円形、押下時スケーリング、上部ぼかしを維持します。Material You は壁紙の色に合わせ、角丸、リップル、システムのオーバースクロール効果を使用します。</string>
-    <string name="ui_style_material_you">Material You</string>
     <string name="app_language">言語</string>
     <string name="language_follow_system">システムに従う</string>
     <string name="language_zh_cn">简体中文</string>
@@ -54,7 +50,6 @@
     <string name="split_view_tips">大画面デバイスや横向き時、アプリは自動的にデュアルペインレイアウトに切り替わります。</string>
     <string name="min_duration">スプラッシュスクリーンの最小表示時間</string>
     <string name="min_duration_tips">注意：この設定はアプリの起動を遅くします。特に必要がなければ設定しないでください。</string>
-    <string name="backup_restore_title">バックアップと復元</string>
     <string name="backup">設定をバックアップ</string>
     <string name="restore">設定を復元</string>
     <string name="save_failed">保存に失敗しました</string>
@@ -144,7 +139,6 @@
     <string name="background_except_title">除外リスト</string>
     <string name="background_image_title">除去リスト</string>
     <string name="force_show_splash_screen_title">アプリリスト</string>
-    <string name="min_duration_title">最小表示時間</string>
     <string name="hide_splash_screen_icon_title">アイコンを非表示</string>
     <string name="select_system_apps">システムアプリを選択</string>
     <string name="clear_selected_apps">選択をクリア</string>
@@ -158,13 +152,10 @@
     <string name="not_saved_title">設定が未保存です</string>
     <string name="not_saved_hint">変更した設定はまだ保存されていません。変更を破棄しますか？</string>
     <string name="set_default_min_duration">デフォルトの最小表示時間</string>
-    <string name="min_duration_separate_configuration">アプリごとに最小表示時間を設定</string>
-    <string name="set_min_duration">スプラッシュスクリーンの最小表示時間を設定</string>
     <string name="not_set_min_duration">未設定</string>
     <string name="set_min_duration_unit">単位：ミリ秒、範囲：0–2000</string>
 
     <!--颜色配置界面-->
-    <string name="please_select">アイコンを長押しして色を取得するか、以下から選択：</string>
     <string name="manual_input">手動入力</string>
     <string name="manual_input_hint">16 進数のカラーコードを入力してください</string>
     <string name="color_input_invalid">正しいカラーコードを入力してください</string>
@@ -176,12 +167,9 @@
     <string name="hue">色相</string>
     <string name="saturation">彩度</string>
     <string name="value">明度</string>
-    <string name="undo_modification">今回の変更を取り消し</string>
     <string name="reset">デフォルトに戻す</string>
     <string name="target_color_mode">色の適用モード</string>
     <string name="target_color_mode_tips">設定するカラーモードを選択します。ライトとダークモードは個別に設定します。</string>
-    <string name="target_color_mode_light">ライトモード</string>
-    <string name="target_color_mode_dark">ダークモード</string>
 
     <!--关于页面-->
     <string name="version">v%s</string>

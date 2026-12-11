@@ -6,7 +6,6 @@ import android.graphics.Rect
 import android.os.SystemClock
 import android.view.View
 import android.view.ViewGroup
-import android.widget.Button
 import android.widget.TextView
 import androidx.core.widget.NestedScrollView
 import com.lumen.coacervation.engine.widget.LumenSlider
@@ -46,7 +45,7 @@ class NativeEditorTest {
             lateinit var hue: LumenSlider
             val location = IntArray(2)
             scenario.onActivity { activity ->
-                descendants(activity.window.decorView).filterIsInstance<Button>()
+                descendants(activity.window.decorView).filterIsInstance<TextView>()
                     .first { it.text.toString() == activity.getString(R.string.hsv_color_space) }.performClick()
                 descendants(activity.window.decorView).filterIsInstance<NestedScrollView>().first().fullScroll(View.FOCUS_DOWN)
             }

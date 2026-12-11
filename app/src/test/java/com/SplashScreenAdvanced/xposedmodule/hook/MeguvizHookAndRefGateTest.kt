@@ -4,6 +4,13 @@ import com.SplashScreenAdvanced.xposedmodule.hook.base.HookManager
 import com.SplashScreenAdvanced.xposedmodule.hook.modern.MeguvizHookRuntime
 import com.SplashScreenAdvanced.xposedmodule.hook.utils.DexHostQueries
 import com.SplashScreenAdvanced.xposedmodule.hook.utils.classOf
+import io.github.jichuo1.meguviz.hook.api.BackendCapabilities
+import io.github.jichuo1.meguviz.hook.api.ParameterAccess
+import io.github.jichuo1.meguviz.hook.core.BoundPlan
+import io.github.jichuo1.meguviz.hook.core.DispatchChannel
+import io.github.jichuo1.meguviz.hook.core.spi.BackendContext
+import io.github.jichuo1.meguviz.hook.core.spi.BackendHandle
+import io.github.jichuo1.meguviz.hook.core.spi.HookBackend
 import io.github.jichuo1.meguviz.hook.testing.ContractOracle
 import io.github.jichuo1.meguviz.hook.testing.FakeBackend
 import io.github.jichuo1.meguviz.hook.testing.Fixtures
@@ -330,6 +337,140 @@ class MeguvizHookAndRefGateTest {
         assertThrows(NoSuchMethodException::class.java) {
             StrokeLike::class.java.getDeclaredMethod("setIsIconStroke", classOf<Boolean>(primitive = false))
         }
+    }
+
+    @Test
+    fun hookManagerAfterOnlyUsesReadArgsViewFastPath() {
+        val backend = FakeBackend.create()
+        val addMethod = Fixtures::class.java.getDeclaredMethod(
+            "add",
+            Int::class.javaPrimitiveType,
+            Int::class.javaPrimitiveType,
+        )
+        backend.onTarget(addMethod) { _, args -> (args[0] as Int) + (args[1] as Int) }
+
+        var installedPlan: BoundPlan? = null
+        val spyBackend = object : HookBackend {
+            override fun id(): String = backend.id()
+            override fun capabilities(): BackendCapabilities = backend.capabilities()
+            override fun context(): BackendContext = backend.context()
+            override fun install(plan: BoundPlan, channel: DispatchChannel): BackendHandle {
+                installedPlan = plan
+                return backend.install(plan, channel)
+            }
+        }
+
+        val runtime = MeguvizHookRuntime(spyBackend)
+        var observedArg0 = -1
+        var observedThrowable: Throwable? = null
+        val manager = HookManager(name = "gate.after.only") { addMethod }
+            .addAfterHook({ true }) {
+                observedArg0 = argOrNull(0) as Int
+                observedThrowable = originalThrowable
+                if (originalThrowable == null) {
+                    result = (result as Int) * 10
+                }
+            }
+        manager.startHook(runtime)
+
+        val plan = installedPlan!!
+        assertEquals(ParameterAccess.READ_ARGS_VIEW, plan.access())
+        assertEquals(1, plan.afterCallbacks().size)
+        assertTrue(plan.beforeCallbacks().isEmpty())
+        assertNull(plan.spec().aroundCallback())
+
+        val actual = backend.call(addMethod, null, 2, 3)
+        assertEquals(50, actual)
+        assertEquals(2, observedArg0)
+        assertEquals(1, backend.originalCallCount(addMethod))
+
+        backend.onTarget(addMethod) { _, _ -> throw IllegalStateException("boom") }
+        assertThrows(IllegalStateException::class.java) {
+            backend.call(addMethod, null, 2, 3)
+        }
+        assertTrue(observedThrowable is IllegalStateException)
+
+        manager.unhook()
+        runtime.close()
+    }
+
+    @Test
+    fun hookManagerBeforeOnlyUsesSingleBeforeFastPath() {
+        val backend = FakeBackend.create()
+        val addMethod = Fixtures::class.java.getDeclaredMethod(
+            "add",
+            Int::class.javaPrimitiveType,
+            Int::class.javaPrimitiveType,
+        )
+        backend.onTarget(addMethod) { _, args -> (args[0] as Int) + (args[1] as Int) }
+
+        var installedPlan: BoundPlan? = null
+        val spyBackend = object : HookBackend {
+            override fun id(): String = backend.id()
+            override fun capabilities(): BackendCapabilities = backend.capabilities()
+            override fun context(): BackendContext = backend.context()
+            override fun install(plan: BoundPlan, channel: DispatchChannel): BackendHandle {
+                installedPlan = plan
+                return backend.install(plan, channel)
+            }
+        }
+
+        val runtime = MeguvizHookRuntime(spyBackend)
+        val mutateManager = HookManager(name = "gate.before.only") { addMethod }
+            .addBeforeHook({ true }) {
+                args(0).set(10)
+            }
+        mutateManager.startHook(runtime)
+
+        val plan = installedPlan!!
+        assertEquals(ParameterAccess.MUTABLE_ARGS, plan.access())
+        assertEquals(1, plan.beforeCallbacks().size)
+        assertTrue(plan.afterCallbacks().isEmpty())
+        assertNull(plan.spec().aroundCallback())
+
+        assertEquals(13, backend.call(addMethod, null, 2, 3))
+        assertEquals(1, backend.originalCallCount(addMethod))
+        mutateManager.unhook()
+
+        val earlyManager = HookManager(name = "gate.before.early") { addMethod }
+            .addBeforeHook({ true }) {
+                result = 99
+            }
+        earlyManager.startHook(runtime)
+        assertEquals(99, backend.call(addMethod, null, 2, 3))
+        assertEquals(1, backend.originalCallCount(addMethod))
+
+        earlyManager.unhook()
+        runtime.close()
+    }
+
+    @Test
+    fun runtimeExposesBoundedDiagnosticsSummary() {
+        val backend = FakeBackend.create()
+        val addMethod = Fixtures::class.java.getDeclaredMethod(
+            "add",
+            Int::class.javaPrimitiveType,
+            Int::class.javaPrimitiveType,
+        )
+        backend.onTarget(addMethod) { _, _ -> throw IllegalStateException("orig-boom") }
+
+        val runtime = MeguvizHookRuntime(backend)
+        assertEquals("", runtime.diagnosticsSummary())
+
+        val handle = runtime.installAfter("diag.after", addMethod) { _, _ ->
+            throw IllegalArgumentException("after-boom")
+        }
+        assertThrows(IllegalStateException::class.java) {
+            backend.call(addMethod, null, 2, 3)
+        }
+        val summary = runtime.diagnosticsSummary()
+        assertTrue("Expected diagEvents=1 in: $summary", summary.contains("diagEvents=1"))
+        assertTrue(
+            "Expected AFTER_CALLBACK_FAILED_WHILE_ORIGINAL_FAILED in: $summary",
+            summary.contains("AFTER_CALLBACK_FAILED_WHILE_ORIGINAL_FAILED"),
+        )
+        handle.close()
+        runtime.close()
     }
 }
 

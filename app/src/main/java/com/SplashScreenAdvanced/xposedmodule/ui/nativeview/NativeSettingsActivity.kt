@@ -22,6 +22,10 @@ import android.widget.FrameLayout
 import android.widget.EditText
 import android.widget.ImageView
 import android.widget.TextView
+import androidx.core.view.isEmpty
+import androidx.core.view.isGone
+import androidx.core.view.isNotEmpty
+import androidx.core.view.isVisible
 import com.SplashScreenAdvanced.xposedmodule.R
 import com.SplashScreenAdvanced.xposedmodule.data.Route
 import com.SplashScreenAdvanced.xposedmodule.fairmemory.FairMemorySessionStore
@@ -64,6 +68,7 @@ import com.lumen.coacervation.engine.glow.GlowLegibilityPolicy
 import com.lumen.coacervation.engine.glow.GlowScrollEdge
 import com.lumen.coacervation.engine.glow.GlowScrollEdgePolicy
 import com.lumen.coacervation.engine.interaction.ElasticInteractionController
+import com.lumen.coacervation.engine.interaction.ElasticTravelPolicy
 import com.lumen.coacervation.engine.widget.LumenMaxHeightScrollView
 import com.lumen.coacervation.engine.widget.LumenNavigationBar
 import com.lumen.coacervation.engine.widget.NavigationBarColors
@@ -119,7 +124,11 @@ abstract class NativeSettingsActivity : Activity() {
     val uiState: GlobalUIViewModel get() = appContainer.uiState
     val meguviz = MeguvizFamilyBridge(this)
     val lumen = LumenActivityDelegate(this, ::resolvePalette)
-    val elastic by lazy { LumenElasticInteraction(this, lumen) }
+    val elastic by lazy {
+        LumenElasticInteraction(this, lumen).apply {
+            travelPolicy = ElasticTravelPolicy.PARENT_BOUNDS
+        }
+    }
     val modals by lazy { LumenModalPresenter(this, lumen, elastic = elastic) }
     val uiScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private var startedJob: Job? = null
@@ -136,7 +145,8 @@ abstract class NativeSettingsActivity : Activity() {
     private var contentTarget: GlowBackdropTarget? = null
     private var topCapsule: LinearLayout? = null
     private val stretches = arrayOfNulls<View>(SettingsTab.entries.size)
-    private var detailStretch: View? = null
+    private val detailStretches = linkedSetOf<View>()
+    private val managedPaddingScrolls = mutableSetOf<NestedScrollView>()
     private var previousPage = 0
     private var chromeReady = false
     private var chrome: GlowFloatingChrome? = null
@@ -154,6 +164,7 @@ abstract class NativeSettingsActivity : Activity() {
     private val homePageHosts = mutableListOf<FrameLayout>()
     private var touching = false
     private var prewarmQueued = false
+    private val prewarmRunnable = Runnable { prewarmHomePages() }
     private var initialHomeTab = 0
     lateinit var pageUi: NativePageUi
         private set
@@ -243,9 +254,18 @@ abstract class NativeSettingsActivity : Activity() {
             meguviz.install(host)
             lumen.bindRoot(host.liquidBackdropRoot()) { if (!isFinishing && !isDestroyed) recreate() }
             setupChrome()
-            morph = ContainerMorphController(this, host, lumen, javaClass,
-                ContainerMorphOrigin.from(intent), savedInstanceState == null, { toolbarTitle },
-                collapsedCornerRadiusDp = 16f, isBusinessBlocked = { pageUi.hasUnsavedChanges })
+            morph = ContainerMorphController(
+                this,
+                host,
+                lumen,
+                javaClass,
+                ContainerMorphOrigin.from(intent),
+                savedInstanceState == null,
+                { toolbarTitle },
+                collapsedCornerRadiusDp = 16f,
+                isBusinessBlocked = { pageUi.hasUnsavedChanges },
+                onMotionStarted = { finishDetailStretches(clear = false) },
+            )
             morph?.start(isFreshLaunch = savedInstanceState == null)
         }
         syncBackCallback()
@@ -288,8 +308,13 @@ abstract class NativeSettingsActivity : Activity() {
             is Route.ColorPicker -> pageUi.buildColorPickerPage((pageRoute as Route.ColorPicker).pkgName)
             Route.Empty -> pageUi.scrollContent { addView(pageUi.text(getString(R.string.app_name))) }
         }
-        detailScroll = if (pageRoute == Route.Main) null else body as? NestedScrollView
-        detailScroll?.let { contentScrolls += it }
+        if (pageRoute == Route.Main) {
+            detailScroll = null
+        } else if (body is NestedScrollView) {
+            detailScroll = body
+            managedPaddingScrolls += body
+            contentScrolls += body
+        }
         val viewport = NativeContentViewport(this).apply {
             id = R.id.native_content_viewport
             addView(body, FrameLayout.LayoutParams(-1, -1))
@@ -334,7 +359,7 @@ abstract class NativeSettingsActivity : Activity() {
                 }
             }
             // Scrolling pages carry their own padding so rows pass beneath the bars; fixed-layout pages stay below the capsule.
-            val underBars = pageRoute == Route.Main || detailScroll != null
+            val underBars = pageRoute == Route.Main || (detailScroll != null && detailScroll in managedPaddingScrolls)
             viewport.setPadding(left, if (underBars) 0 else safe.top + dp(CONTENT_CLEARANCE_DP), right,
                 if (underBars) 0 else safe.bottom)
             topInsetPx = (safe.top + dp(CONTENT_CLEARANCE_DP)).toFloat()
@@ -377,7 +402,8 @@ abstract class NativeSettingsActivity : Activity() {
     private fun buildHomeBody(): View {
         val pager = LumenPagePager(this)
         val palette = lumen.palette
-        val dock = LumenNavigationBar(
+        lateinit var dock: LumenNavigationBar
+        dock = LumenNavigationBar(
             context = this,
             titles = SettingsTab.entries.map { getString(it.labelRes) },
             icons = SettingsTab.entries.map { it.iconRes }.toIntArray(),
@@ -393,7 +419,7 @@ abstract class NativeSettingsActivity : Activity() {
             },
             onSelect = { pager.selectPage(it) },
             onUserInteraction = {},
-            onVisualMovement = { lumen.notifyPositionChanged() },
+            onVisualMovement = { lumen.notifySurfaceTransformChanged(dock) },
         ).apply {
             id = R.id.native_bottom_navigation
             // The dock handles its own press, drag and glow; it stays out of the global long-press elasticity.
@@ -506,8 +532,26 @@ abstract class NativeSettingsActivity : Activity() {
 
     /** Scrolling content passes beneath the capsule and the dock: padding, not the viewport, keeps it clear when at rest. */
     private fun applyScrollPadding(scroll: NestedScrollView) {
+        if (scroll !in managedPaddingScrolls) return
         scroll.setPadding(0, insetTop + dp(CONTENT_CLEARANCE_DP), 0,
             insetBottom + if (homeDock != null) dockClearancePx() else 0)
+    }
+
+    internal fun registerDetailScroll(scroll: NestedScrollView, managePadding: Boolean = false) {
+        if (detailScroll == null) detailScroll = scroll
+        if (scroll !in contentScrolls) contentScrolls += scroll
+        if (managePadding && managedPaddingScrolls.add(scroll)) {
+            applyScrollPadding(scroll)
+        }
+        if (chromeReady) {
+            lumen.installStretch(scroll) { morph?.isSettledExpanded == true }?.let(detailStretches::add)
+        }
+        chrome?.onContentMoved()
+    }
+
+    private fun finishDetailStretches(clear: Boolean = false) {
+        detailStretches.forEach(lumen::finishStretch)
+        if (clear) detailStretches.clear()
     }
 
     private fun onDockResized() {
@@ -550,7 +594,11 @@ abstract class NativeSettingsActivity : Activity() {
         val palette = lumen.palette
         chromeReady = true
         homePageHosts.indices.forEach(::installPageStretch)
-        detailScroll?.let { scroll -> detailStretch = lumen.installStretch(scroll) { morph?.isSettledExpanded == true } }
+        if (pageRoute != Route.Main) {
+            contentScrolls.forEach { scroll ->
+                lumen.installStretch(scroll) { morph?.isSettledExpanded == true }?.let(detailStretches::add)
+            }
+        }
         // The content layer under the floating surfaces; never an ancestor of them (standard §6.1).
         lumen.bindContentSource(homePager ?: target)
         chrome = GlowFloatingChrome(target, { lumen.engine }, ::edgeCoverage).apply {
@@ -602,7 +650,7 @@ abstract class NativeSettingsActivity : Activity() {
 
     private fun ensureHomePage(index: Int) {
         val host = homePageHosts[index]
-        if (host.childCount > 0) return
+        if (host.isNotEmpty()) return
         val tab = SettingsTab.entries[index]
         pageUi.stateNamespace = "home.${tab.name}."
         val content = PerfTrace.section("page.build.${tab.name}") { when (tab) {
@@ -612,7 +660,7 @@ abstract class NativeSettingsActivity : Activity() {
             SettingsTab.Display -> pageUi.buildDisplayPage(withBranding = true)
             SettingsTab.Module -> pageUi.buildModulePage()
         } }
-        (content as? NestedScrollView)?.let { contentScrolls += it; applyScrollPadding(it) }
+        (content as? NestedScrollView)?.let { managedPaddingScrolls += it; contentScrolls += it; applyScrollPadding(it) }
         host.addView(content, FrameLayout.LayoutParams(-1, -1))
         PerfTrace.section("page.adopt.${tab.name}") { meguviz.adopt(content, "home/${tab.name}") }
         PerfTrace.section("page.stretch.${tab.name}") { installPageStretch(index) }
@@ -627,7 +675,7 @@ abstract class NativeSettingsActivity : Activity() {
     private fun prewarmHomePages() {
         if (isFinishing || isDestroyed) return
         val current = homePager?.selectedPage ?: return
-        SettingsTab.entries.indices.filter { homePageHosts[it].childCount == 0 }
+        SettingsTab.entries.indices.filter { homePageHosts[it].isEmpty() }
             .sortedBy { kotlin.math.abs(it - current) }
             .forEach { index -> meguviz.runWhenIdle(ready = ::isIdleForPrewarm) { ensureHomePage(index) } }
     }
@@ -676,8 +724,8 @@ abstract class NativeSettingsActivity : Activity() {
                 // The input's own hint already says what to type; an empty query shows nothing more.
                 val matches = if (query.isBlank()) emptyList() else SettingsSearch.rank(query, items)
                 // No results, no box: the bubble stays as short as the field until something matches.
-                resultScroll.visibility = if (matches.isEmpty()) View.GONE else View.VISIBLE
-                empty.visibility = if (query.isNotBlank() && matches.isEmpty()) View.VISIBLE else View.GONE
+                resultScroll.isGone = matches.isEmpty()
+                empty.isVisible = query.isNotBlank() && matches.isEmpty()
                 matches.forEach { match ->
                     val place = getString(R.string.settings_search_location, match.tab, match.section)
                     results.addView(pageUi.action(match.title, place, moduleRequired = false) {
@@ -721,14 +769,14 @@ abstract class NativeSettingsActivity : Activity() {
         var collapsed: View? = null
         var node: View? = view
         while (node != null) {
-            if (node.visibility == View.GONE) collapsed = node
+            if (node.isGone) collapsed = node
             node = node.parent as? View
         }
         var current: View = collapsed ?: return view
         while (true) {
             val parent = current.parent as? ViewGroup ?: return view
             for (i in parent.indexOfChild(current) - 1 downTo 0) {
-                parent.getChildAt(i).takeIf { it.visibility == View.VISIBLE && it.height > 0 }?.let { return it }
+                parent.getChildAt(i).takeIf { it.isVisible && it.height > 0 }?.let { return it }
             }
             current = parent
         }
@@ -871,10 +919,11 @@ abstract class NativeSettingsActivity : Activity() {
         homePager?.let { FairMemorySessionStore.rememberHomeTab(it.selectedPage) }
         uiState.refreshRestartState()
         pageUi.refresh()
-        if (pageRoute == Route.Main && !prewarmQueued) {
+        if (pageRoute == Route.Main && (!prewarmQueued || homePageHosts.any { it.isEmpty() })) {
             prewarmQueued = true
             // After the enter motion and the first frames: the visible page comes first, the rest follow when idle.
-            window.decorView.postDelayed(::prewarmHomePages, PREWARM_DELAY_MS)
+            window.decorView.removeCallbacks(prewarmRunnable)
+            window.decorView.postDelayed(prewarmRunnable, PREWARM_DELAY_MS)
         }
         startedJob?.cancel()
         startedJob = uiScope.launch {
@@ -922,6 +971,7 @@ abstract class NativeSettingsActivity : Activity() {
 
     override fun onDestroy() {
         FairMemorySessionStore.unregisterActivity(this)
+        window.decorView.removeCallbacks(prewarmRunnable)
         backBridge?.setRegistered(false)
         backBridge = null
         uiScope.cancel()
@@ -931,7 +981,7 @@ abstract class NativeSettingsActivity : Activity() {
         elastic.dispose()
         textChain?.dispose()
         stretches.forEach(lumen::finishStretch)
-        lumen.finishStretch(detailStretch)
+        finishDetailStretches(clear = true)
         chrome?.dispose()
         chrome = null
         homeDock?.dispose()
@@ -954,6 +1004,7 @@ class IgnoreAppIconActivity : NativeSettingsActivity() { override val pageRoute 
 class HideIconActivity : NativeSettingsActivity() { override val pageRoute = Route.HideIcon }
 class RemoveBrandingActivity : NativeSettingsActivity() { override val pageRoute = Route.RemoveBranding }
 class BackgroundExceptActivity : NativeSettingsActivity() { override val pageRoute = Route.BackgroundExcept }
+@SuppressLint("CustomSplashScreen")
 class ForceSplashActivity : NativeSettingsActivity() { override val pageRoute = Route.ForceSplash }
 class MinDurationActivity : NativeSettingsActivity() { override val pageRoute = Route.MinDuration }
 class BgIndividualActivity : NativeSettingsActivity() { override val pageRoute = Route.BgIndividual }

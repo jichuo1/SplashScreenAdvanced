@@ -3,9 +3,9 @@
 package com.SplashScreenAdvanced.xposedmodule.utils
 
 import android.content.Context
-import android.content.res.Configuration
 import android.widget.Toast
 import androidx.annotation.StringRes
+import io.github.jichuo1.meguviz.android.extensions.isUiInNightMode
 import io.github.jichuo1.meguviz.android.extensions.toast as meguvizToast
 import java.io.DataOutputStream
 
@@ -108,5 +108,4 @@ private infix fun Collection<*>.equalTo(second: Collection<*>): Boolean {
  * 是否处于深色模式
  */
 val Context.isDarkMode: Boolean
-    get() = resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK ==
-        Configuration.UI_MODE_NIGHT_YES
+    get() = resources.configuration.isUiInNightMode

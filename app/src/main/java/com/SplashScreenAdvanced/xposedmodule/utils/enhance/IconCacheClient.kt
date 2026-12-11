@@ -3,9 +3,9 @@ package com.SplashScreenAdvanced.xposedmodule.utils.enhance
 import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
-import android.graphics.drawable.BitmapDrawable
 import android.graphics.drawable.Drawable
 import android.os.SystemClock
+import androidx.core.graphics.drawable.toDrawable
 import com.SplashScreenAdvanced.xposedmodule.utils.sr.IconCacheProvider
 import java.util.concurrent.ConcurrentHashMap
 
@@ -56,7 +56,7 @@ internal object IconCacheClient {
         if (packageName.isEmpty() || targetSize <= 0) return null
 
         val key = "$packageName|$targetSize|$sourceDir"
-        synchronized(cache) { cache[key] }?.let { return BitmapDrawable(context.resources, it) }
+        synchronized(cache) { cache[key] }?.let { return it.toDrawable(context.resources) }
 
         misses[key]?.let { missedAt ->
             if (SystemClock.elapsedRealtime() - missedAt < MISS_TTL_MS) return null
@@ -75,7 +75,7 @@ internal object IconCacheClient {
             return null
         }
         synchronized(cache) { cache[key] = bitmap }
-        return BitmapDrawable(context.resources, bitmap)
+        return bitmap.toDrawable(context.resources)
     }
 
     fun clearCache() {

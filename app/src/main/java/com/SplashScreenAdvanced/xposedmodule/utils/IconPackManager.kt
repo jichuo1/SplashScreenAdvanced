@@ -19,10 +19,11 @@ import java.util.Locale
 /**
  * 图标包处理类
  *
- * @param mContext 上下文 - 必填
+ * @param context 上下文 - 必填
  * @param packageName 图标包包名 - 如不需获取图标, 可不填
  */
-class IconPackManager(private val mContext: Context, private val packageName: String? = null) {
+class IconPackManager(context: Context, private val packageName: String? = null) {
+    private val mContext: Context = context.applicationContext ?: context
 
     /**
      * "已尝试过加载" 标记 (volatile: 是 [mPackagesDrawables]/[iconPackRes] 的发布屏障,

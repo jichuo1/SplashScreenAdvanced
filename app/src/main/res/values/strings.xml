@@ -37,10 +37,6 @@
     <string name="enable_log">Enable logging</string>
     <string name="enable_log_tips">Logging is automatically disabled after 24 hours</string>
     <string name="hide_icon">Hide launcher icon</string>
-    <string name="blur">Blur effect</string>
-    <string name="ui_style">UI style</string>
-    <string name="ui_style_tips">MIUI style keeps hyper-elliptical shapes, press scaling and top blur; Material You follows wallpaper colors with rounded corners, ripples and system overscroll.</string>
-    <string name="ui_style_material_you">Material You</string>
     <string name="app_language">Language</string>
     <string name="language_follow_system">Follow system</string>
     <string name="language_zh_cn">简体中文</string>
@@ -54,7 +50,6 @@
     <string name="split_view_tips">On large-screen devices or in landscape, the app automatically switches to a dual-pane layout.</string>
     <string name="min_duration">Minimum splash screen duration</string>
     <string name="min_duration_tips">Note: this slows down app launches. Do not configure it unless necessary.</string>
-    <string name="backup_restore_title">Backup &amp; restore</string>
     <string name="backup">Back up settings</string>
     <string name="restore">Restore settings</string>
     <string name="save_failed">Save failed</string>
@@ -144,7 +139,6 @@
     <string name="background_except_title">Exclusion list</string>
     <string name="background_image_title">Removal list</string>
     <string name="force_show_splash_screen_title">App list</string>
-    <string name="min_duration_title">Minimum duration</string>
     <string name="hide_splash_screen_icon_title">Hide icon</string>
     <string name="select_system_apps">Select system apps</string>
     <string name="clear_selected_apps">Clear selected apps</string>
@@ -158,13 +152,10 @@
     <string name="not_saved_title">Unsaved changes</string>
     <string name="not_saved_hint">Your changes have not been saved. Discard them?</string>
     <string name="set_default_min_duration">Default minimum duration</string>
-    <string name="min_duration_separate_configuration">Configure per-app minimum duration</string>
-    <string name="set_min_duration">Set minimum splash duration</string>
     <string name="not_set_min_duration">Not set</string>
     <string name="set_min_duration_unit">Unit: ms, range: 0–2000</string>
 
     <!--颜色配置界面-->
-    <string name="please_select">Long-press the icon to pick a color, or choose below:</string>
     <string name="manual_input">Manual input</string>
     <string name="manual_input_hint">Enter a hex color code</string>
     <string name="color_input_invalid">Please enter a valid color code</string>
@@ -176,12 +167,9 @@
     <string name="hue">Hue</string>
     <string name="saturation">Saturation</string>
     <string name="value">Value</string>
-    <string name="undo_modification">Undo this change</string>
     <string name="reset">Reset to default</string>
     <string name="target_color_mode">Color target mode</string>
     <string name="target_color_mode_tips">Choose which mode the configured color applies to; light and dark modes are configured separately.</string>
-    <string name="target_color_mode_light">Light mode</string>
-    <string name="target_color_mode_dark">Dark mode</string>
 
     <!--关于页面-->
     <string name="version">v%s</string>

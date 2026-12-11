@@ -12,6 +12,7 @@ import android.graphics.Rect
 import android.graphics.drawable.Drawable
 import android.os.Build
 import androidx.core.graphics.createBitmap
+import androidx.core.graphics.scale
 import androidx.core.graphics.toColorInt
 import androidx.palette.graphics.Palette
 
@@ -64,7 +65,7 @@ fun Bitmap.getBgColor(isLight: Boolean): Int {
     val sample: Bitmap
     val recycleSample: Boolean
     if (width > PALETTE_MAX_SIZE || height > PALETTE_MAX_SIZE) {
-        sample = Bitmap.createScaledBitmap(this, PALETTE_MAX_SIZE, PALETTE_MAX_SIZE, true)
+        sample = scale(PALETTE_MAX_SIZE, PALETTE_MAX_SIZE)
         recycleSample = sample !== this
     } else {
         sample = this

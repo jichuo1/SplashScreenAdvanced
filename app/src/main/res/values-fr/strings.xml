@@ -37,10 +37,6 @@
     <string name="enable_log">Activer le journal</string>
     <string name="enable_log_tips">Le journal se désactive automatiquement après 24 heures</string>
     <string name="hide_icon">Masquer l\'icône du lanceur</string>
-    <string name="blur">Effet de flou</string>
-    <string name="ui_style">Style d\'interface</string>
-    <string name="ui_style_tips">Le style MIUI conserve les formes hyper-elliptiques, le redimensionnement à la pression et le flou supérieur ; Material You suit les couleurs du fond d\'écran avec des coins arrondis, des ondulations et le défilement système.</string>
-    <string name="ui_style_material_you">Material You</string>
     <string name="app_language">Langue</string>
     <string name="language_follow_system">Suivre le système</string>
     <string name="language_zh_cn">简体中文</string>
@@ -54,7 +50,6 @@
     <string name="split_view_tips">Sur les appareils à grand écran ou en mode paysage, l\'application bascule automatiquement vers une disposition à deux panneaux.</string>
     <string name="min_duration">Durée minimale de l\'écran de démarrage</string>
     <string name="min_duration_tips">Remarque : cela ralentit le lancement des applications. Ne le configurez que si nécessaire.</string>
-    <string name="backup_restore_title">Sauvegarde et restauration</string>
     <string name="backup">Sauvegarder les paramètres</string>
     <string name="restore">Restaurer les paramètres</string>
     <string name="save_failed">Échec de l\'enregistrement</string>
@@ -144,7 +139,6 @@
     <string name="background_except_title">Liste d\'exclusion</string>
     <string name="background_image_title">Liste de suppression</string>
     <string name="force_show_splash_screen_title">Liste d\'applications</string>
-    <string name="min_duration_title">Durée minimale</string>
     <string name="hide_splash_screen_icon_title">Masquer l\'icône</string>
     <string name="select_system_apps">Sélectionner les apps système</string>
     <string name="clear_selected_apps">Effacer les apps sélectionnées</string>
@@ -158,13 +152,10 @@
     <string name="not_saved_title">Modifications non enregistrées</string>
     <string name="not_saved_hint">Vos modifications n\'ont pas été enregistrées. Les ignorer ?</string>
     <string name="set_default_min_duration">Durée minimale par défaut</string>
-    <string name="min_duration_separate_configuration">Configurer la durée minimale par app</string>
-    <string name="set_min_duration">Définir la durée minimale de l\'écran de démarrage</string>
     <string name="not_set_min_duration">Non défini</string>
     <string name="set_min_duration_unit">Unité : ms, plage : 0–2000</string>
 
     <!--颜色配置界面-->
-    <string name="please_select">Appui long sur l\'icône pour choisir une couleur, ou sélectionnez ci-dessous :</string>
     <string name="manual_input">Saisie manuelle</string>
     <string name="manual_input_hint">Saisissez un code couleur hexadécimal</string>
     <string name="color_input_invalid">Veuillez saisir un code couleur valide</string>
@@ -176,12 +167,9 @@
     <string name="hue">Teinte</string>
     <string name="saturation">Saturation</string>
     <string name="value">Luminosité</string>
-    <string name="undo_modification">Annuler cette modification</string>
     <string name="reset">Réinitialiser par défaut</string>
     <string name="target_color_mode">Mode cible de la couleur</string>
     <string name="target_color_mode_tips">Choisissez à quel mode s\'applique la couleur configurée ; clair et sombre se configurent séparément.</string>
-    <string name="target_color_mode_light">Mode clair</string>
-    <string name="target_color_mode_dark">Mode sombre</string>
 
     <!--关于页面-->
     <string name="version">v%s</string>

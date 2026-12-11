@@ -4,10 +4,10 @@ import android.content.res.Resources
 import android.graphics.Bitmap
 import android.graphics.drawable.AdaptiveIconDrawable
 import android.graphics.drawable.AnimatedVectorDrawable
-import android.graphics.drawable.BitmapDrawable
 import android.graphics.drawable.Drawable
 import android.graphics.drawable.VectorDrawable
 import android.os.SystemClock
+import androidx.core.graphics.drawable.toDrawable
 import com.SplashScreenAdvanced.xposedmodule.data.preference.Preferences
 import com.SplashScreenAdvanced.xposedmodule.hook.utils.ReflectCache
 import com.SplashScreenAdvanced.xposedmodule.hook.utils.RemotePreferences.get
@@ -80,7 +80,7 @@ internal object IconEnhanceEngine {
      * @param src        待处理的图标 Drawable（宿主传入的原始对象, 不会被修改）
      * @param targetSize 最终绘制尺寸（宿主算好的 `iconSize`）
      * @param cacheKey   调用方提供的稳定标识（建议 `包名|组件`）
-     * @param resources  宿主 Resources，用于构造带密度缩放信息的 [BitmapDrawable]
+     * @param resources  宿主 Resources，用于构造带密度缩放信息的 `BitmapDrawable`
      * @return 增强后的 Drawable; **`null` 表示"本次不处理"**, 调用方应保留原 Drawable 并
      *         只做地基修复
      */
@@ -99,7 +99,7 @@ internal object IconEnhanceEngine {
 
         val res = resources ?: Resources.getSystem()
         val key = "$cacheKey|$targetSize|$lv"
-        synchronized(cache) { cache[key] }?.let { return BitmapDrawable(res, it) }
+        synchronized(cache) { cache[key] }?.let { return it.toDrawable(res) }
 
         val input = src.copyForRendering() ?: return null
         val bitmap = runCatching { render(input, targetSize, lv) }
@@ -108,7 +108,7 @@ internal object IconEnhanceEngine {
             ?: return null
 
         synchronized(cache) { cache[key] = bitmap }
-        return BitmapDrawable(res, bitmap)
+        return bitmap.toDrawable(res)
     }
 
     /** 档位变化或应用更新后清空缓存 */

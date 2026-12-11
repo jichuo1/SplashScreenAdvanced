@@ -14,8 +14,8 @@ object PerfTrace {
     private const val TAG = "SSAPerf"
 
     inline fun <T> section(name: String, block: () -> T): T {
-        Trace.beginSection(name)
         val start = if (BuildConfig.DEBUG) SystemClock.elapsedRealtimeNanos() else 0L
+        Trace.beginSection(name)
         try {
             return block()
         } finally {

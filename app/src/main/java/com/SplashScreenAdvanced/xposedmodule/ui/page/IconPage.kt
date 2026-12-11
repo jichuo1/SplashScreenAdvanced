@@ -67,8 +67,9 @@ fun NativePageUi.buildIconPage(): View {
                     val stats = withContext(Dispatchers.IO) {
                         IconCacheStore.readIndex(activity).entries.size to IconCacheStore.totalBytes(activity) / 1024f / 1024f
                     }
-                    scan.summaryView.text = string(R.string.sr_factory_tips) + System.lineSeparator() +
+                    val summary = string(R.string.sr_factory_tips) + System.lineSeparator() +
                         string(R.string.icon_cache_stats, stats.first, stats.second)
+                    scan.summaryView.text = summary
                     delay(2000)
                 }
             }

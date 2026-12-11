@@ -12,6 +12,7 @@ import com.SplashScreenAdvanced.xposedmodule.ui.settings.SettingsTab
 import com.SplashScreenAdvanced.xposedmodule.utils.enhance.Resampler
 import com.lumen.coacervation.engine.interaction.ElasticGroupNode
 import com.lumen.coacervation.engine.interaction.ElasticMotionGroupPolicy
+import java.io.File
 import java.util.concurrent.atomic.AtomicInteger
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineStart
@@ -327,5 +328,54 @@ class NativeUiAndEnhanceGateTest {
         val iconLater = SettingsSearch.order(SettingsSection.IconSource, 0)
         val background = SettingsSearch.order(SettingsSection.BackgroundColor, 0)
         assertTrue(home < icon && icon < iconLater && iconLater < background)
+    }
+
+    @Test
+    fun lumen165AndFamilyStandardsRemainWired() {
+        val appDir = listOf(File("app"), File(".")).first {
+            File(it, "src/main/AndroidManifest.xml").isFile
+        }
+        val tomlFile = listOf(
+            File(appDir, "gradle/libs.versions.toml"),
+            File(appDir.canonicalFile.parentFile, "gradle/libs.versions.toml"),
+        ).first { it.isFile }
+        val pkgDir = File(appDir, "src/main/java/com/SplashScreenAdvanced/xposedmodule")
+
+        val toml = tomlFile.readText()
+        assertTrue(toml.contains("""lumen = "1.6.5""""))
+
+        val engineControls = File(pkgDir, "ui/nativeview/EngineControls.kt").readText()
+        assertTrue(engineControls.contains("LumenSliderShape.CAPSULE"))
+
+        val activity = File(pkgDir, "ui/nativeview/NativeSettingsActivity.kt").readText()
+        assertTrue(activity.contains("ElasticTravelPolicy.PARENT_BOUNDS"))
+        assertTrue(activity.contains("notifySurfaceTransformChanged"))
+
+        val nativePageUi = File(pkgDir, "ui/nativeview/NativePageUi.kt").readText()
+        assertTrue(nativePageUi.contains("recoil = true"))
+        assertTrue(nativePageUi.contains("CoverableRippleDrawable.rounded"))
+
+        val colorPicker = File(pkgDir, "ui/component/ColorPickerPage.kt").readText()
+        assertTrue(colorPicker.contains("LumenSegmentScrubBar"))
+        assertTrue(colorPicker.contains("COOPERATIVE_TAG"))
+        assertTrue(colorPicker.contains("registerDetailScroll(scroll, managePadding = false)"))
+
+        val bridge = File(pkgDir, "ui/meguviz/MeguvizFamilyBridge.kt").readText()
+        assertTrue(bridge.contains("UiPrewarmer"))
+        assertTrue(bridge.contains("ShapeSpec.ellipse"))
+
+        val appIcon = File(pkgDir, "ui/component/AppIcon.kt").readText()
+        assertTrue(appIcon.contains("MainThreadPoster"))
+        assertTrue(appIcon.contains("BitmapWeigher.INSTANCE"))
+
+        val commonUtils = File(pkgDir, "utils/CommonUtils.kt").readText()
+        assertTrue(commonUtils.contains("isUiInNightMode"))
+
+        val hostDexLookup = File(pkgDir, "hook/utils/HostDexLookup.kt").readText()
+        assertTrue(hostDexLookup.contains("DexRefHookBridge.queryAndBindBatch"))
+
+        val hookManager = File(pkgDir, "hook/base/HookManager.kt").readText()
+        assertTrue(hookManager.contains("ParameterAccess.READ_ARGS_VIEW"))
+        assertTrue(hookManager.contains("ParameterAccess.MUTABLE_ARGS"))
     }
 }

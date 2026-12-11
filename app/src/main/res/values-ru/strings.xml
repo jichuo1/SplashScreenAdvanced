@@ -37,10 +37,6 @@
     <string name="enable_log">Включить журнал</string>
     <string name="enable_log_tips">Журнал автоматически отключается через 24 часа</string>
     <string name="hide_icon">Скрыть значок в лаунчере</string>
-    <string name="blur">Эффект размытия</string>
-    <string name="ui_style">Стиль интерфейса</string>
-    <string name="ui_style_tips">Стиль MIUI сохраняет гиперэллиптические формы, масштабирование при нажатии и верхнее размытие; Material You следует цветам обоев и использует скругленные углы, рябь и системную прокрутку.</string>
-    <string name="ui_style_material_you">Material You</string>
     <string name="app_language">Язык</string>
     <string name="language_follow_system">Как в системе</string>
     <string name="language_zh_cn">简体中文</string>
@@ -54,7 +50,6 @@
     <string name="split_view_tips">На устройствах с большим экраном или в альбомной ориентации приложение автоматически переключается на двухпанельный макет.</string>
     <string name="min_duration">Минимальная длительность заставки</string>
     <string name="min_duration_tips">Примечание: это замедляет запуск приложений. Не настраивайте без необходимости.</string>
-    <string name="backup_restore_title">Резервное копирование и восстановление</string>
     <string name="backup">Резервное копирование настроек</string>
     <string name="restore">Восстановить настройки</string>
     <string name="save_failed">Ошибка сохранения</string>
@@ -144,7 +139,6 @@
     <string name="background_except_title">Список исключений</string>
     <string name="background_image_title">Список удаления</string>
     <string name="force_show_splash_screen_title">Список приложений</string>
-    <string name="min_duration_title">Минимальная длительность</string>
     <string name="hide_splash_screen_icon_title">Скрыть значок</string>
     <string name="select_system_apps">Выбрать системные приложения</string>
     <string name="clear_selected_apps">Снять выбор приложений</string>
@@ -158,13 +152,10 @@
     <string name="not_saved_title">Настройки не сохранены</string>
     <string name="not_saved_hint">Изменения ещё не сохранены. Отменить их?</string>
     <string name="set_default_min_duration">Минимальная длительность по умолчанию</string>
-    <string name="min_duration_separate_configuration">Настроить минимальную длительность по приложениям</string>
-    <string name="set_min_duration">Задать минимальную длительность заставки</string>
     <string name="not_set_min_duration">Не задано</string>
     <string name="set_min_duration_unit">Единица: мс, диапазон: 0–2000</string>
 
     <!--颜色配置界面-->
-    <string name="please_select">Удерживайте значок, чтобы взять цвет, или выберите ниже:</string>
     <string name="manual_input">Ручной ввод</string>
     <string name="manual_input_hint">Введите шестнадцатеричный код цвета</string>
     <string name="color_input_invalid">Введите корректный код цвета</string>
@@ -176,12 +167,9 @@
     <string name="hue">Оттенок</string>
     <string name="saturation">Насыщенность</string>
     <string name="value">Яркость</string>
-    <string name="undo_modification">Отменить это изменение</string>
     <string name="reset">Сбросить по умолчанию</string>
     <string name="target_color_mode">Режим применения цвета</string>
     <string name="target_color_mode_tips">Выберите, к какому режиму применяется настроенный цвет; светлый и тёмный настраиваются отдельно.</string>
-    <string name="target_color_mode_light">Светлый режим</string>
-    <string name="target_color_mode_dark">Тёмный режим</string>
 
     <!--关于页面-->
     <string name="version">v%s</string>

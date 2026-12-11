@@ -7,7 +7,9 @@ import com.lumen.coacervation.engine.liquid.LiquidChoiceDrawable
 import com.lumen.coacervation.engine.model.SurfaceRole
 import com.lumen.coacervation.engine.widget.LumenSlider
 import com.lumen.coacervation.engine.widget.LumenSliderAppearance
+import com.lumen.coacervation.engine.widget.LumenSliderOptions
 import com.lumen.coacervation.engine.widget.LumenSliderRange
+import com.lumen.coacervation.engine.widget.LumenSliderShape
 
 /*
  * Engine material for the framework controls (integration standard §5.3).
@@ -65,5 +67,15 @@ internal fun NativePageUi.engineEditText(view: EditText): EditText = view.apply 
 internal fun NativePageUi.engineSlider(from: Float, to: Float, step: Float, value: Float, description: String): LumenSlider =
     LumenSlider(activity).apply {
         contentDescription = description
-        configure(LumenSliderRange(from, to, step), palette, LumenSliderAppearance.Skin(lumen), value = value)
+        configure(
+            range = LumenSliderRange(from, to, step),
+            palette = palette,
+            appearance = LumenSliderAppearance.Skin(lumen),
+            options = LumenSliderOptions(
+                shape = LumenSliderShape.CAPSULE,
+                showTicks = false,
+            ),
+            value = value,
+        )
+        onDispose { dispose() }
     }

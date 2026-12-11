@@ -462,9 +462,11 @@ object SystemUIHooker {
                     .onFailure { XMLog.e(it) }
             }
         }
+        val diag = runtime.diagnosticsSummary()
         XMLog.i {
             "[SystemUI] installHooks finished: backend=${runtime.backendId}, rom=${DeviceUtils.describeRom()}, resolved=$resolvedCount" +
-                if (unresolvedNames.isEmpty()) "" else ", unresolved=${unresolvedNames.joinToString()}"
+                (if (unresolvedNames.isEmpty()) "" else ", unresolved=${unresolvedNames.joinToString()}") +
+                if (diag.isEmpty()) "" else ", $diag"
         }
     }
 }

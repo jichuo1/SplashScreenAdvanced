@@ -7,6 +7,8 @@ import android.widget.ImageView
 import androidx.core.graphics.drawable.toBitmap
 import com.SplashScreenAdvanced.xposedmodule.R
 import com.SplashScreenAdvanced.xposedmodule.ui.nativeview.NativeSettingsActivity
+import io.github.jichuo1.meguviz.drawable.android.BitmapWeigher
+import io.github.jichuo1.meguviz.drawable.android.MainThreadPoster
 import io.github.jichuo1.meguviz.drawable.cache.FlightCache
 import java.util.concurrent.CancellationException
 import java.util.concurrent.Executors
@@ -18,7 +20,7 @@ private const val RETRY_CAPACITY_DELAY_MS = 120L
 
 private val cacheLock = Any()
 private val mainHandler = Handler(Looper.getMainLooper())
-private val ownerPoster = FlightCache.OwnerPoster { task -> mainHandler.post(task) }
+private val ownerPoster = MainThreadPoster()
 private val iconExecutor = Executors.newFixedThreadPool(2) { runnable ->
     Thread(runnable, "ssa-app-icon").apply { isDaemon = true }
 }
@@ -28,7 +30,7 @@ private fun newIconCache(): FlightCache<String, Bitmap> =
         .maxEntries(MAX_ICON_CACHE_ENTRIES)
         .maxWeight(MAX_ICON_CACHE_BYTES)
         .maxFlights(MAX_ICON_FLIGHTS)
-        .weigher { bitmap -> bitmap.allocationByteCount.toLong().coerceAtLeast(1L) }
+        .weigher(BitmapWeigher.INSTANCE)
         .abandonRunning(true)
         .build()
 

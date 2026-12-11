@@ -6,8 +6,6 @@ import android.text.Spanned
 import android.view.View
 import android.view.ViewGroup
 import android.widget.TextView
-import io.github.jichuo1.meguviz.android.runtime.core.FrameScheduler
-import io.github.jichuo1.meguviz.android.runtime.core.FrameTick
 import io.github.jichuo1.meguviz.android.window.InsetsSlot
 import io.github.jichuo1.meguviz.android.window.InsetsValue
 import io.github.jichuo1.meguviz.android.window.ViewScope
@@ -20,6 +18,7 @@ import io.github.jichuo1.meguviz.drawable.model.FillSpec
 import io.github.jichuo1.meguviz.drawable.model.LayoutMetrics
 import io.github.jichuo1.meguviz.drawable.model.Length
 import io.github.jichuo1.meguviz.drawable.model.ShapeSpec
+import io.github.jichuo1.meguviz.drawable.model.StrokeSpec
 import io.github.jichuo1.meguviz.drawable.ui.RecipeBackground
 import io.github.jichuo1.meguviz.drawable.ui.bindRecipeBackground
 import io.github.jichuo1.meguviz.ui.ComponentType
@@ -28,6 +27,7 @@ import io.github.jichuo1.meguviz.ui.UiSession
 import io.github.jichuo1.meguviz.ui.ViewKey
 import io.github.jichuo1.meguviz.ui.ViewRef
 import io.github.jichuo1.meguviz.ui.android.AndroidUiBinding
+import io.github.jichuo1.meguviz.ui.prewarm.PrewarmStop
 import io.github.jichuo1.meguviz.ui.prewarm.PrewarmSubmission
 import io.github.jichuo1.meguviz.ui.prewarm.PrewarmWork
 import io.github.jichuo1.meguviz.ui.prewarm.UiPrewarmer
@@ -48,9 +48,7 @@ class MeguvizFamilyBridge(private val activity: Activity) : AutoCloseable {
     private val viewScopes = IdentityHashMap<View, ViewScope>()
     private val textBindings = IdentityHashMap<TextView, PrecomputedTextBinding<TextView>>()
     private val pendingInsets = mutableListOf<InsetsClaim>()
-    private val idleTasks = ArrayDeque<() -> Unit>()
-    private var idleChannel: WindowSession.WindowFrameChannel? = null
-    private var idleGate: () -> Boolean = { true }
+    private val idleRetryRunnables = mutableListOf<Runnable>()
     private var transientSeq = 0L
     private var closed = false
 
@@ -130,33 +128,64 @@ class MeguvizFamilyBridge(private val activity: Activity) : AutoCloseable {
     }
 
     /**
-     * Queues [task] for a later frame. The window's frame scheduler hands the channel one unit per frame and only while
-     * the window is started, so a queue of page builds spreads over frames instead of landing in one. While [ready]
-     * is false (a finger is down, a page is moving) the queue waits, and is asked again a moment later.
+     * Queues [task] for a later idle frame via [UiPrewarmer], spreading work across frames while the window is started
+     * and scheduler-active. While [ready] is false (a finger is down, a page is moving) the work yields and retries.
      */
     fun runWhenIdle(ready: () -> Boolean, task: () -> Unit) {
-        val session = window
-        if (closed || session == null) return
-        idleGate = ready
-        idleTasks.addLast(task)
-        val channel = idleChannel ?: session.openFrameChannel(
-            this,
-            FrameScheduler.FrameWork { tick, allowance -> drainIdle(tick, allowance) },
-            1,
-        ).also { idleChannel = it }
-        channel.requestFrame()
+        if (closed || !installed) return
+        val target = prewarmer ?: return
+        var completed = false
+        val work = PrewarmWork(
+            isCurrent = { !closed && installed && isActive },
+            step = {
+                if (ready()) {
+                    task()
+                    completed = true
+                }
+                true
+            },
+            ready = {
+                if (!completed && !closed && installed) {
+                    scheduleIdleRetry(ready, task)
+                }
+            },
+            discard = { stop ->
+                if (!completed && !closed && installed &&
+                    (stop == PrewarmStop.OVER_BUDGET || stop == PrewarmStop.UNIT_LIMIT)
+                ) {
+                    scheduleIdleRetry(ready, task)
+                }
+            },
+        )
+        when (target.submit(work)) {
+            PrewarmSubmission.Accepted -> Unit
+            PrewarmSubmission.AtCapacity,
+            PrewarmSubmission.SchedulerUnavailable -> scheduleIdleRetry(ready, task)
+            PrewarmSubmission.Closed -> Unit
+        }
     }
 
-    private fun drainIdle(@Suppress("UNUSED_PARAMETER") tick: FrameTick, allowance: Int): Int {
-        val channel = idleChannel ?: return 0
-        if (closed || allowance <= 0 || idleTasks.isEmpty()) return 0
-        if (!idleGate()) {
-            activity.window?.decorView?.postDelayed({ if (!closed) channel.requestFrame() }, IDLE_RETRY_MS)
-            return 0
+    private fun scheduleIdleRetry(ready: () -> Boolean, task: () -> Unit) {
+        if (closed || !installed) return
+        val decor = activity.window?.decorView ?: return
+        lateinit var retry: Runnable
+        retry = Runnable {
+            idleRetryRunnables.remove(retry)
+            if (!closed && installed) {
+                runWhenIdle(ready, task)
+            }
         }
-        idleTasks.removeFirst().invoke()
-        if (idleTasks.isNotEmpty()) channel.requestFrame()
-        return 1
+        idleRetryRunnables.add(retry)
+        decor.postDelayed(retry, IDLE_RETRY_MS)
+    }
+
+    private fun cancelPendingIdleRetries() {
+        if (idleRetryRunnables.isEmpty()) return
+        val decor = activity.window?.decorView
+        if (decor != null) {
+            idleRetryRunnables.forEach(decor::removeCallbacks)
+        }
+        idleRetryRunnables.clear()
     }
 
     fun adopt(view: View, key: String) {
@@ -230,7 +259,7 @@ class MeguvizFamilyBridge(private val activity: Activity) : AutoCloseable {
             runCatching { target.onLowMemory() }
         }
         if (critical) {
-            idleChannel?.cancelPending()
+            cancelPendingIdleRetries()
             textBindings.clear()
         }
     }
@@ -290,6 +319,16 @@ class MeguvizFamilyBridge(private val activity: Activity) : AutoCloseable {
         activity.resources.displayMetrics.density,
     )
 
+    fun oval(color: Int, strokeColor: Int, strokeWidthDp: Float = 1f): Drawable = RecipeDrawable(
+        DrawingRecipe(
+            ShapeSpec.ellipse(),
+            FillSpec.solid(color),
+            StrokeSpec(Length.dp(strokeWidthDp), strokeColor),
+            LayoutMetrics.unspecified(),
+        ),
+        activity.resources.displayMetrics.density,
+    )
+
     fun onStart() {
         if (closed) return
         window?.setStarted(true)
@@ -303,18 +342,17 @@ class MeguvizFamilyBridge(private val activity: Activity) : AutoCloseable {
     fun onResume() {
         if (closed) return
         window?.setVisible(true)
-        if (idleTasks.isNotEmpty()) idleChannel?.requestFrame()
     }
 
     fun onPause() {
         if (closed) return
-        idleChannel?.cancelPending()
+        cancelPendingIdleRetries()
         window?.setVisible(false)
     }
 
     fun onStop() {
         if (closed) return
-        idleChannel?.cancelPending()
+        cancelPendingIdleRetries()
         prewarmer?.onDetached()
         window?.setStarted(false)
         val ui = uiBinding?.ui
@@ -327,24 +365,16 @@ class MeguvizFamilyBridge(private val activity: Activity) : AutoCloseable {
         if (closed) return
         closed = true
         installed = false
-        val ownedIdleChannel = idleChannel; idleChannel = null
+        cancelPendingIdleRetries()
         val ownedPrewarmer = prewarmer; prewarmer = null
         val ownedDrawableBinding = drawableBinding; drawableBinding = null
         val ownedUiBinding = uiBinding; uiBinding = null
         val ownedWindow = window; window = null
         pendingInsets.clear()
-        idleTasks.clear()
         viewScopes.clear()
         textBindings.clear()
         borrowedRefs.clear()
         var primaryFailure: Throwable? = null
-        if (ownedIdleChannel != null) {
-            try {
-                ownedIdleChannel.close()
-            } catch (failure: Throwable) {
-                primaryFailure = failure
-            }
-        }
         val closeOrder = listOf<AutoCloseable?>(
             ownedPrewarmer,
             ownedDrawableBinding,
@@ -384,9 +414,9 @@ class MeguvizFamilyBridge(private val activity: Activity) : AutoCloseable {
     }
 
     private companion object {
-        const val PREWARM_CAPACITY = 4
+        const val PREWARM_CAPACITY = 8
         const val PREWARM_MAX_UNITS = 32
-        const val PREWARM_MAX_UNIT_NANOS = 2_000_000L
+        const val PREWARM_MAX_UNIT_NANOS = 16_000_000L
         const val PRECOMPUTED_TEXT_MIN_LENGTH = 256
         const val IDLE_RETRY_MS = 120L
     }

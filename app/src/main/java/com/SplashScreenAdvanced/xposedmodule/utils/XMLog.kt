@@ -42,12 +42,7 @@ object XMLog {
     }
 
     fun e(t: Throwable, tag: String = DEFAULT_TAG) {
-        val stack = try {
-            Log.getStackTraceString(t)
-        } catch (_: Throwable) {
-            t.stackTraceToString()
-        }
-        printLog(Log.ERROR, tag, stack, t)
+        printLog(Log.ERROR, tag, t.message?.takeIf { it.isNotBlank() } ?: t.javaClass.name, t)
     }
 
     @PublishedApi

@@ -2,19 +2,27 @@ package com.SplashScreenAdvanced.xposedmodule.hook.base
 
 import io.github.jichuo1.meguviz.hook.api.AroundInvocation
 import io.github.jichuo1.meguviz.hook.api.CallOutcome
+import io.github.jichuo1.meguviz.hook.api.HookInvocation
+import io.github.jichuo1.meguviz.hook.api.MutableArgsInvocation
+import io.github.jichuo1.meguviz.hook.api.ReadArgsInvocation
 import io.github.libxposed.api.XposedInterface
 
 /**
- * Hook 回调作用域，兼容 `MeguvizHook` (`AroundInvocation`) 与构造器直链 (`XposedInterface.Chain`)。
+ * Hook 回调作用域，兼容 `MeguvizHook` (`HookInvocation` / `ReadArgsInvocation` /
+ * `MutableArgsInvocation` / `AroundInvocation`) 与构造器直链 (`XposedInterface.Chain`)。
  *
  * 读取单个参数尽量使用 [argOrNull] / [args]`(index)`，避免在只读路径触发整组实参拷贝；
  * 仅在修改参数或显式访问 [args] 数组时才会按需物化副本。
  */
 class HookParam private constructor(
-    private val around: AroundInvocation?,
+    private val invocation: HookInvocation?,
     private val chain: XposedInterface.Chain?,
 ) {
-    internal constructor(around: AroundInvocation) : this(around, null)
+    private val readArgs: ReadArgsInvocation? = invocation as? ReadArgsInvocation
+    private val mutableInvocation: MutableArgsInvocation? = invocation as? MutableArgsInvocation
+    private val around: AroundInvocation? = invocation as? AroundInvocation
+
+    internal constructor(invocation: HookInvocation) : this(invocation, null)
     internal constructor(chain: XposedInterface.Chain) : this(null, chain)
 
     internal enum class Phase { BEFORE, AFTER, REPLACE }
@@ -24,25 +32,27 @@ class HookParam private constructor(
 
     /** 被 Hook 方法/构造器的 this 对象（静态方法为 null） */
     val instance: Any?
-        get() = if (around != null) around.thisObject() else chain!!.thisObject
+        get() = if (invocation != null) invocation.thisObject() else chain!!.thisObject
 
     val argCount: Int
-        get() = if (around != null) around.argumentCount() else chain!!.args.size
+        get() = readArgs?.argumentCount() ?: chain?.args?.size ?: 0
 
     fun argOrNull(index: Int): Any? {
         val a = mutableArgs
         if (a != null) return if (index in a.indices) a[index] else null
-        return if (around != null) {
-            if (index in 0 until around.argumentCount()) around.getArgument(index) else null
-        } else {
-            chain!!.args.getOrNull(index)
+        readArgs?.let { ra ->
+            return if (index in 0 until ra.argumentCount()) ra.getArgument(index) else null
         }
+        return chain?.args?.getOrNull(index)
     }
 
     internal fun setArg(index: Int, value: Any?) {
-        if (around != null) {
-            around.setArgument(index, value)
+        val mut = mutableInvocation
+        if (mut != null) {
+            mut.setArgument(index, value)
             mutableArgs?.let { if (index in it.indices) it[index] = value }
+        } else if (invocation != null) {
+            throw UnsupportedOperationException("Cannot mutate args on read-only hook invocation")
         } else {
             args[index] = value
         }
@@ -52,11 +62,9 @@ class HookParam private constructor(
     private var mutableArgs: Array<Any?>? = null
     val args: Array<Any?>
         get() = mutableArgs ?: run {
-            val copy = if (around != null) {
-                Array(around.argumentCount()) { idx -> around.getArgument(idx) }
-            } else {
-                chain!!.args.toTypedArray()
-            }
+            val copy = readArgs?.let { ra ->
+                Array(ra.argumentCount()) { idx -> ra.getArgument(idx) }
+            } ?: chain?.args?.toTypedArray() ?: emptyArray()
             mutableArgs = copy
             copy
         }
@@ -96,8 +104,9 @@ class HookParam private constructor(
                 else -> null
             }
         }
+        val c = chain ?: throw UnsupportedOperationException("Original invocation unavailable in single-phase hook")
         val a = mutableArgs
-        return if (a != null) chain!!.proceed(a) else chain!!.proceed()
+        return if (a != null) c.proceed(a) else c.proceed()
     }
 
     internal fun proceedOriginal(): Any? {
@@ -113,9 +122,10 @@ class HookParam private constructor(
                 else -> null
             }
         }
+        val c = chain ?: throw UnsupportedOperationException("Original invocation unavailable in single-phase hook")
         val a = mutableArgs
         return try {
-            if (a != null) chain!!.proceed(a) else chain!!.proceed()
+            if (a != null) c.proceed(a) else c.proceed()
         } catch (t: Throwable) {
             originalThrowable = t
             throw t

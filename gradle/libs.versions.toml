@@ -6,7 +6,7 @@ libxposed-api = "102.0.0"
 libxposed-service = "102.0.0"
 meguviz-bom = "1.2.0"
 meguviz-memory = "1.2.2"
-lumen = "1.6.2"
+lumen = "1.6.5"
 recyclerview = "1.4.0"
 palette = "1.0.0"
 kotlinx-coroutines = "1.11.0"
@@ -27,18 +27,14 @@ meguviz-bom = { module = "io.github.jichuo1.meguviz:meguviz-bom", version.ref = 
 
 meguviz-android-runtime = { module = "io.github.jichuo1.meguviz:meguviz-android-runtime" }
 meguviz-android-window = { module = "io.github.jichuo1.meguviz:meguviz-android-window" }
-meguviz-android-lifecycle = { module = "io.github.jichuo1.meguviz:meguviz-android-lifecycle" }
-meguviz-android-resources-loader = { module = "io.github.jichuo1.meguviz:meguviz-android-resources-loader" }
 
 meguviz-ref-core = { module = "io.github.jichuo1.meguviz:meguviz-ref-core" }
 meguviz-ref-android = { module = "io.github.jichuo1.meguviz:meguviz-ref-android" }
-meguviz-ref-diagnostics = { module = "io.github.jichuo1.meguviz:meguviz-ref-diagnostics" }
 
 dexmeguviz-android = { module = "io.github.jichuo1.dexmeguviz:dexmeguviz-android" }
 
 meguviz-hook-api = { module = "io.github.jichuo1.meguviz.hook:hook-api" }
 meguviz-hook-core = { module = "io.github.jichuo1.meguviz.hook:hook-core" }
-meguviz-hook-dsl = { module = "io.github.jichuo1.meguviz.hook:hook-dsl" }
 meguviz-hook-ref-bridge = { module = "io.github.jichuo1.meguviz.hook:hook-ref-bridge" }
 meguviz-hook-dex-bridge = { module = "io.github.jichuo1.meguviz.hook:hook-dex-bridge" }
 meguviz-hook-backend101 = { module = "io.github.jichuo1.meguviz.hook:backend-libxposed-101" }
@@ -46,14 +42,9 @@ meguviz-hook-backend102 = { module = "io.github.jichuo1.meguviz.hook:backend-lib
 meguviz-hook-testing = { module = "io.github.jichuo1.meguviz.hook:hook-testing" }
 
 meguviz-ui-core = { module = "io.github.jichuo1.meguviz:meguviz-ui-core" }
-meguviz-ui-widgets = { module = "io.github.jichuo1.meguviz:meguviz-ui-widgets" }
-meguviz-ui-plan = { module = "io.github.jichuo1.meguviz:meguviz-ui-plan" }
 meguviz-ui-text = { module = "io.github.jichuo1.meguviz:meguviz-ui-text" }
 meguviz-ui-recycler = { module = "io.github.jichuo1.meguviz:meguviz-ui-recycler" }
-meguviz-ui-layouts = { module = "io.github.jichuo1.meguviz:meguviz-ui-layouts" }
 meguviz-ui-prewarm = { module = "io.github.jichuo1.meguviz:meguviz-ui-prewarm" }
-meguviz-ui-frame-shared = { module = "io.github.jichuo1.meguviz:meguviz-ui-frame-shared" }
-meguviz-ui-ref-bridge = { module = "io.github.jichuo1.meguviz:meguviz-ui-ref-bridge" }
 meguviz-ui-android-bridge = { module = "io.github.jichuo1.meguviz:meguviz-ui-android-bridge" }
 
 meguviz-drawable-core = { module = "io.github.jichuo1.meguviz:meguviz-drawable-core" }
