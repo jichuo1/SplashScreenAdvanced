@@ -12,13 +12,14 @@ import android.graphics.drawable.AdaptiveIconDrawable
 import android.graphics.drawable.Drawable
 import androidx.core.graphics.drawable.toDrawable
 import com.SplashScreenAdvanced.xposedmodule.hook.utils.ReflectCache
+import com.SplashScreenAdvanced.xposedmodule.utils.convertToSquareDrawable
 
 /**
- * 用于 HyperOS 的透明背景 AdaptiveIconDrawable
+ * 用于系统 `wrapToAdaptiveIcon` / `normalizeAndWrapToAdaptiveIcon` 的透明背景 AdaptiveIconDrawable
  */
 class TransparentAdaptiveIconDrawable(
     foregroundDrawable: Drawable
-) : AdaptiveIconDrawable(Color.TRANSPARENT.toDrawable(), foregroundDrawable) {
+) : AdaptiveIconDrawable(Color.TRANSPARENT.toDrawable(), foregroundDrawable.convertToSquareDrawable()) {
     private var mLayersShader: Shader?
         get() = ReflectCache.getField(this, "mLayersShader")
         set(value) {
@@ -44,11 +45,25 @@ class TransparentAdaptiveIconDrawable(
      * 字段名, 原先的 `!!` 会在 draw() 里抛 NPE 进渲染流程; 取不到时直接放弃绘制更安全。
      */
     override fun draw(canvas: Canvas) {
-        val layersBitmap = mLayersBitmap ?: return
-        val paint = mPaint ?: return
+        val layersBitmap = mLayersBitmap
+        val paint = mPaint
+        val mask = mMaskScaleOnly
+        if (layersBitmap == null || paint == null || mask == null) {
+            foreground?.let { fg ->
+                fg.setBounds(bounds.left, bounds.top, bounds.right, bounds.bottom)
+                fg.draw(canvas)
+            }
+            return
+        }
 
         if (mLayersShader == null) {
-            val layersCanvas = mCanvas ?: return
+            val layersCanvas = mCanvas ?: run {
+                foreground?.let { fg ->
+                    fg.setBounds(bounds.left, bounds.top, bounds.right, bounds.bottom)
+                    fg.draw(canvas)
+                }
+                return
+            }
 
             // 修改为透明色清空画布
             layersCanvas.setBitmap(layersBitmap)
@@ -67,7 +82,6 @@ class TransparentAdaptiveIconDrawable(
             paint.shader = shader
         }
 
-        val mask = mMaskScaleOnly ?: return
         canvas.translate(bounds.left.toFloat(), bounds.top.toFloat())
         canvas.drawPath(mask, paint)
         canvas.translate(-bounds.left.toFloat(), -bounds.top.toFloat())

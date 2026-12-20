@@ -244,6 +244,7 @@ internal object DexHostQueries {
     private const val SHELL_STARTINGSURFACE = "com.android.wm.shell.startingsurface"
     private const val SHELL_PKG = "com.android.wm.shell"
     private const val LAUNCHER_ICONS = "com.android.launcher3.icons"
+    private const val MIUI_LAUNCHER_ICONS = "com.android.miui.launcher3x.icons"
 
     val splashscreenContentDrawer = DexClassRule(
         id = "splashscreenContentDrawer",
@@ -332,6 +333,40 @@ internal object DexHostQueries {
     val baseIconFactory = DexClassRule(
         id = "baseIconFactory",
         branches = listOf(
+            // Android 16 QPR2 / Android 17 Kotlin BaseIconFactory（含 R8 内联 createScaledBitmap 后仅保留 createBadgedIconBitmap 的构建）
+            DexClassRule.Branch(
+                packagePrefix = MIUI_LAUNCHER_ICONS,
+                predicates = listOf(
+                    MethodPredicate.normalMethod(),
+                    MethodPredicate.text(MethodTextField.NAME, TextOperation.EXACT, "createBadgedIconBitmap"),
+                ),
+                verify = { SplashIconFactoryResolver.hasBaseIconFactoryMethod(it) },
+            ),
+            DexClassRule.Branch(
+                packagePrefix = LAUNCHER_ICONS,
+                predicates = listOf(
+                    MethodPredicate.normalMethod(),
+                    MethodPredicate.text(MethodTextField.NAME, TextOperation.EXACT, "createBadgedIconBitmap"),
+                ),
+                verify = { SplashIconFactoryResolver.hasBaseIconFactoryMethod(it) },
+            ),
+            DexClassRule.Branch(
+                classNameContains = "IconFactory",
+                predicates = listOf(
+                    MethodPredicate.normalMethod(),
+                    MethodPredicate.text(MethodTextField.NAME, TextOperation.EXACT, "createScaledBitmap"),
+                ),
+                verify = { SplashIconFactoryResolver.hasBaseIconFactoryMethod(it) },
+            ),
+            DexClassRule.Branch(
+                classNameContains = "IconFactory",
+                predicates = listOf(
+                    MethodPredicate.normalMethod(),
+                    MethodPredicate.text(MethodTextField.NAME, TextOperation.EXACT, "createBadgedIconBitmap"),
+                ),
+                verify = { SplashIconFactoryResolver.hasBaseIconFactoryMethod(it) },
+            ),
+            // Android 12–16 QPR1 Java BaseIconFactory
             DexClassRule.Branch(
                 packagePrefix = LAUNCHER_ICONS,
                 predicates = listOf(
@@ -346,6 +381,7 @@ internal object DexHostQueries {
                     MethodPredicate.normalMethod(),
                     MethodPredicate.text(MethodTextField.NAME, TextOperation.EXACT, "createIconBitmap"),
                 ),
+                verify = { SplashIconFactoryResolver.hasBaseIconFactoryMethod(it) },
             ),
         ),
     )
@@ -354,12 +390,22 @@ internal object DexHostQueries {
         id = "iconProvider",
         branches = listOf(
             DexClassRule.Branch(
+                packagePrefix = MIUI_LAUNCHER_ICONS,
+                predicates = listOf(
+                    MethodPredicate.normalMethod(),
+                    MethodPredicate.text(MethodTextField.NAME, TextOperation.EXACT, "getIcon"),
+                    MethodPredicate.parameterCount(2),
+                ),
+                verify = { SplashIconFactoryResolver.hasGetIconMethod(it) },
+            ),
+            DexClassRule.Branch(
                 packagePrefix = LAUNCHER_ICONS,
                 predicates = listOf(
                     MethodPredicate.normalMethod(),
                     MethodPredicate.text(MethodTextField.NAME, TextOperation.EXACT, "getIcon"),
                     MethodPredicate.parameterCount(2),
                 ),
+                verify = { SplashIconFactoryResolver.hasGetIconMethod(it) },
             ),
             DexClassRule.Branch(
                 classNameContains = "IconProvider",
@@ -368,6 +414,7 @@ internal object DexHostQueries {
                     MethodPredicate.text(MethodTextField.NAME, TextOperation.EXACT, "getIcon"),
                     MethodPredicate.parameterCount(2),
                 ),
+                verify = { SplashIconFactoryResolver.hasGetIconMethod(it) },
             ),
         ),
     )

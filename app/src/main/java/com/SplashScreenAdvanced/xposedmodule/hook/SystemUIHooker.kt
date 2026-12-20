@@ -3,7 +3,9 @@ package com.SplashScreenAdvanced.xposedmodule.hook
 import android.app.Application
 import android.content.Context
 import android.content.pm.ActivityInfo
+import android.content.pm.ApplicationInfo
 import android.content.pm.ComponentInfo
+import android.content.pm.PackageItemInfo
 import android.graphics.drawable.Drawable
 import com.SplashScreenAdvanced.xposedmodule.data.Scope
 import com.SplashScreenAdvanced.xposedmodule.hook.base.HookManager
@@ -18,6 +20,7 @@ import com.SplashScreenAdvanced.xposedmodule.hook.systemui.XiaomiHookHandler
 import com.SplashScreenAdvanced.xposedmodule.hook.utils.DexHostQueries
 import com.SplashScreenAdvanced.xposedmodule.hook.utils.HookExt.loadHookHandler
 import com.SplashScreenAdvanced.xposedmodule.hook.utils.HostDexLookup
+import com.SplashScreenAdvanced.xposedmodule.hook.utils.SplashIconFactoryResolver
 import com.SplashScreenAdvanced.xposedmodule.hook.utils.SystemUIBootstrapState
 import com.SplashScreenAdvanced.xposedmodule.hook.utils.classOf
 import com.SplashScreenAdvanced.xposedmodule.hook.utils.findConstructor
@@ -96,10 +99,35 @@ object SystemUIHooker {
             )
         }
 
-        private val baseIconFactoryClass by lazy {
-            HostDexLookup.findClass(
-                "com.android.launcher3.icons.BaseIconFactory",
-                query = DexHostQueries.baseIconFactory,
+        internal val highResIconProviderClass by lazy {
+            SplashIconFactoryResolver.resolveHighResIconProvider(
+                drawerClass = splashscreenContentDrawerClass,
+                classLoader = classLoader,
+            )
+        }
+
+        internal val iconProviderClass by lazy {
+            SplashIconFactoryResolver.resolveIconProvider(
+                drawerClass = splashscreenContentDrawerClass,
+                highResIconProviderClass = highResIconProviderClass,
+                classLoader = classLoader,
+                isHyperOS = isHyperOS,
+                dexFallback = {
+                    HostDexLookup.findClass(query = DexHostQueries.iconProvider)
+                },
+            )
+        }
+
+        internal val baseIconFactoryClass by lazy {
+            SplashIconFactoryResolver.resolveBaseIconFactory(
+                builderClass = startingWindowViewBuilderClass,
+                drawerClass = splashscreenContentDrawerClass,
+                iconProviderClass = iconProviderClass,
+                classLoader = classLoader,
+                isHyperOS = isHyperOS,
+                dexFallback = {
+                    HostDexLookup.findClass(query = DexHostQueries.baseIconFactory)
+                },
             )
         }
 
@@ -140,6 +168,19 @@ object SystemUIHooker {
         val createIconDrawable = registered("createIconDrawable") {
             startingWindowViewBuilderClass?.findMethod { name = "createIconDrawable" }
         }
+        val processAdaptiveIcon_StartingWindowViewBuilder = registered("processAdaptiveIcon_StartingWindowViewBuilder") {
+            startingWindowViewBuilderClass?.let { owner ->
+                owner.findMethod {
+                    name = "processAdaptiveIcon"
+                    parameterCount = 1
+                    parameters { types -> Drawable::class.java.isAssignableFrom(types[0]) }
+                } ?: owner.findMethod {
+                    name = "processAdaptiveIcon"
+                    parameterCount { it >= 1 }
+                    parameters { types -> types.any { Drawable::class.java.isAssignableFrom(it) } }
+                }
+            }
+        }
         val chooseStyle_SplashViewBuilder = registered("chooseStyle_SplashViewBuilder") {
             startingWindowViewBuilderClass?.findMethod { name = "chooseStyle" }
         }
@@ -175,11 +216,26 @@ object SystemUIHooker {
                 query = DexHostQueries.iconColor(outerName),
             )?.findConstructor()
         }
+        val getIcon_HighResIconProvider = registered("getIcon_HighResIconProvider", !isColorOS) {
+            highResIconProviderClass?.let { owner ->
+                owner.findMethod {
+                    name = "getIcon"
+                    parameterCount = 3
+                    parameters { types ->
+                        (classOf<ActivityInfo>() in types || classOf<ComponentInfo>() in types) &&
+                            Integer.TYPE in types
+                    }
+                } ?: owner.findMethod {
+                    name = "getIcon"
+                    parameterCount { it in 1..3 }
+                    parameters { types ->
+                        classOf<ActivityInfo>() in types || classOf<ComponentInfo>() in types
+                    }
+                }
+            }
+        }
         val getIcon_IconProvider = registered("getIcon_IconProvider", !isColorOS) {
-            HostDexLookup.findClass(
-                "com.android.launcher3.icons.IconProvider",
-                query = DexHostQueries.iconProvider,
-            )?.let { owner ->
+            iconProviderClass?.let { owner ->
                 owner.findMethod {
                     name = "getIcon"
                     parameterCount = 2
@@ -197,6 +253,54 @@ object SystemUIHooker {
                     parameters { types ->
                         classOf<ActivityInfo>() in types || classOf<ComponentInfo>() in types
                     }
+                } ?: owner.findMethod {
+                    name = "getIcon"
+                    parameterCount = 3
+                    parameters { types ->
+                        Integer.TYPE in types &&
+                            (classOf<PackageItemInfo>() in types || classOf<ApplicationInfo>() in types)
+                    }
+                }
+            }
+        }
+        val createScaledBitmap_BaseIconFactory = registered("createScaledBitmap_BaseIconFactory") {
+            baseIconFactoryClass?.let { owner ->
+                owner.findMethod {
+                    name = "createScaledBitmap"
+                    parameterCount = 2
+                    parameters { types ->
+                        Drawable::class.java.isAssignableFrom(types[0]) && types[1] == Integer.TYPE
+                    }
+                } ?: owner.findMethod {
+                    name = "createScaledBitmap"
+                    parameterCount { it >= 1 }
+                    parameters { types -> Drawable::class.java.isAssignableFrom(types[0]) }
+                }
+            }
+        }
+        val createBadgedIconBitmap_BaseIconFactory = registered("createBadgedIconBitmap_BaseIconFactory") {
+            baseIconFactoryClass?.let { owner ->
+                owner.findMethod {
+                    name = "createBadgedIconBitmap"
+                    parameterCount = 2
+                    parameters { types -> Drawable::class.java.isAssignableFrom(types[0]) }
+                } ?: owner.findMethod {
+                    name = "createBadgedIconBitmap"
+                    parameterCount = 1
+                    parameters { types -> Drawable::class.java.isAssignableFrom(types[0]) }
+                }
+            }
+        }
+        val wrapToAdaptiveIcon_BaseIconFactory = registered("wrapToAdaptiveIcon_BaseIconFactory") {
+            baseIconFactoryClass?.let { owner ->
+                owner.findMethod {
+                    name = "wrapToAdaptiveIcon"
+                    parameterCount = 2
+                    parameters { types -> Drawable::class.java.isAssignableFrom(types[0]) }
+                } ?: owner.findMethod {
+                    name = "wrapToAdaptiveIcon"
+                    parameterCount = 1
+                    parameters { types -> Drawable::class.java.isAssignableFrom(types[0]) }
                 }
             }
         }
@@ -466,6 +570,8 @@ object SystemUIHooker {
         XMLog.i {
             "[SystemUI] installHooks finished: backend=${runtime.backendId}, rom=${DeviceUtils.describeRom()}, resolved=$resolvedCount" +
                 (if (unresolvedNames.isEmpty()) "" else ", unresolved=${unresolvedNames.joinToString()}") +
+                ", iconFactory=${Members.baseIconFactoryClass?.name ?: "none"}" +
+                ", iconProvider=${Members.iconProviderClass?.name ?: "none"}" +
                 if (diag.isEmpty()) "" else ", $diag"
         }
     }

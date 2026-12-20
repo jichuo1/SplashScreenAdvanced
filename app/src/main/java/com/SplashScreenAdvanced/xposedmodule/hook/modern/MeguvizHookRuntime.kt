@@ -1,6 +1,7 @@
 package com.SplashScreenAdvanced.xposedmodule.hook.modern
 
 import com.SplashScreenAdvanced.xposedmodule.hook.utils.ReflectCache
+import com.SplashScreenAdvanced.xposedmodule.hook.utils.SplashBitmapInfoFactory
 import com.SplashScreenAdvanced.xposedmodule.hook.utils.clearMemberLookupCache
 import com.SplashScreenAdvanced.xposedmodule.utils.XMLog
 import io.github.jichuo1.meguviz.hook.api.AfterCallback
@@ -246,6 +247,7 @@ class MeguvizHookRuntime {
         fun prepareGenerationReset() {
             codeEpoch.incrementAndGet()
             ReflectCache.clear()
+            SplashBitmapInfoFactory.clear()
             clearMemberLookupCache()
         }
 

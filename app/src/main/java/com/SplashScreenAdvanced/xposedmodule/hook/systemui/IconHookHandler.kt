@@ -8,6 +8,7 @@ import android.graphics.RectF
 import android.graphics.RenderEffect
 import android.graphics.Shader
 import android.graphics.drawable.AdaptiveIconDrawable
+import android.graphics.drawable.Animatable
 import android.graphics.drawable.Drawable
 import android.view.Gravity
 import android.view.View
@@ -27,6 +28,9 @@ import com.SplashScreenAdvanced.xposedmodule.hook.utils.HookExt.getDevPrefs
 import com.SplashScreenAdvanced.xposedmodule.hook.utils.HookExt.printLog
 import com.SplashScreenAdvanced.xposedmodule.hook.utils.RemotePreferences.observe
 import com.SplashScreenAdvanced.xposedmodule.hook.utils.ReflectCache
+import com.SplashScreenAdvanced.xposedmodule.hook.utils.SplashBitmapInfoFactory
+import com.SplashScreenAdvanced.xposedmodule.hook.utils.SplashIconFactoryResolver
+import com.SplashScreenAdvanced.xposedmodule.hook.utils.SplashLegacyIconPolicy
 import com.SplashScreenAdvanced.xposedmodule.hook.utils.SplashOutcomeLog
 import com.SplashScreenAdvanced.xposedmodule.hook.utils.classOf
 import com.SplashScreenAdvanced.xposedmodule.hook.utils.getValueFrom
@@ -38,8 +42,8 @@ import com.SplashScreenAdvanced.xposedmodule.ui.page.data.ShrinkIconType
 import com.SplashScreenAdvanced.xposedmodule.utils.DeviceUtils.isHyperOS
 import com.SplashScreenAdvanced.xposedmodule.utils.IconPackManager
 import com.SplashScreenAdvanced.xposedmodule.utils.convertToSquareDrawable
-import com.SplashScreenAdvanced.xposedmodule.utils.drawable2Bitmap
 import com.SplashScreenAdvanced.xposedmodule.utils.drawableDominantColor
+import com.SplashScreenAdvanced.xposedmodule.utils.renderUnwrappedSplashBitmap
 import com.SplashScreenAdvanced.xposedmodule.utils.enhance.IconCacheClient
 import com.SplashScreenAdvanced.xposedmodule.utils.enhance.IconEnhanceEngine
 import com.SplashScreenAdvanced.xposedmodule.utils.enhance.copyForRendering
@@ -62,6 +66,7 @@ object IconHookHandler : BaseHookHandler() {
         var drawable: Drawable? = null
         var sourceTag = "host"
         var hidden = false
+        var iconProcessed = false
         var hostCustomSplashIcon = false
         var rawAppIconGuaranteed = false
         var steeredTmpAttrs: Any? = null
@@ -217,22 +222,44 @@ object IconHookHandler : BaseHookHandler() {
             printLog { "getWindowAttrs():${if (isDefaultStyle) "" else " not"} ignore set icon" }
         }
 
-        // 处理 Drawable 图标
-        SystemUIHooker.Members.getIcon_IconProvider.addAfterHook {
+        // 处理 Drawable 图标（优先截获 Splash 专属 HighResIconProvider，避免误伤 Recents/QS/分屏）
+        SystemUIHooker.Members.getIcon_HighResIconProvider.addAfterHook {
             if (!GenerateHookHandler.isHooking) return@addAfterHook
-            printLog { "getIcon_IconProvider(): current method is getIcon" }
-            // host 可能返回 null/非 Drawable (ROM 差异), 裸 cast 异常会走
-            // invokeIsolated 的按次堆栈日志, 必须安全转换
             val icon = result as? Drawable ?: return@addAfterHook
+            if (state?.iconProcessed == true && icon === currentIconDrawable) return@addAfterHook
+            printLog { "getIcon_HighResIconProvider(): process splash icon" }
             result = processIconDrawable(icon)
         }
 
-        // 执行缩小图标
+        // 处理 Drawable 图标（覆盖实际供 WMShell 使用的 IconProvider，含 HyperOS 4 launcher3x 重打包）
+        SystemUIHooker.Members.getIcon_IconProvider.addAfterHook {
+            if (!GenerateHookHandler.isHooking) return@addAfterHook
+            val icon = result as? Drawable ?: return@addAfterHook
+            if (state?.iconProcessed == true && icon === currentIconDrawable) return@addAfterHook
+            printLog { "getIcon_IconProvider(): current method is getIcon" }
+            result = processIconDrawable(icon)
+        }
+
+        // 在 processAdaptiveIcon 之前统一拦截（ROM 无关）：
+        // 无论上游由 IconProvider / HighResIconProvider / ColorOS getIconExt 还是自定义加载器提供图标，
+        // 若此前未处理，必须赶在 !processAdaptiveIcon -> ShapeIconFactory 包装白边缩小之前完成捕获。
+        SystemUIHooker.Members.processAdaptiveIcon_StartingWindowViewBuilder.addBeforeHook {
+            val iconIndex = firstArgIndex { it is Drawable }
+            val passedIcon = if (iconIndex >= 0) argOrNull(iconIndex) as? Drawable else null
+            if (passedIcon == null) return@addBeforeHook
+            if (state?.iconProcessed == true) {
+                val current = currentIconDrawable
+                if (current != null && passedIcon !== current) {
+                    args(iconIndex).set(current)
+                }
+                return@addBeforeHook
+            }
+            printLog { "processAdaptiveIcon(): icon not processed upstream, processing before ShapeIconFactory" }
+            args(iconIndex).set(processIconDrawable(passedIcon))
+        }
+
+        // 执行缩小图标 + 恢复非自适应图标纯净源
         SystemUIHooker.Members.createIconDrawable.addBeforeHook {
-            // 图标处理的最终落点 (ROM 无关兜底): 上游 hook 未解析、已解析但 ROM 改了调用链
-            // 而从未触发、ColorOS getIconExt 失效 —— 这些情形下传入的仍是未处理的原始图标。
-            // 用实例身份判定而非 hook 解析状态: 已处理过的 drawable 入参会与
-            // currentIconDrawable 同实例, 跳过避免二次处理
             state?.steeredTmpAttrs?.let {
                 ReflectCache.setField(it, "mIconBgColor", 0)
                 state?.steeredTmpAttrs = null
@@ -240,21 +267,62 @@ object IconHookHandler : BaseHookHandler() {
 
             val iconIndex = firstArgIndex { it is Drawable }
             val passedIcon = if (iconIndex >= 0) argOrNull(iconIndex) as? Drawable else null
+            val legacyIndex = firstArgIndex { it is Boolean }
+            val isLegacy = if (legacyIndex >= 0) argOrNull(legacyIndex) as? Boolean == true else false
             val fullIcon = currentIconDrawable as? AdaptiveIconDrawable
-            if (iconIndex >= 0 && fullIcon != null &&
-                !prefs.get(Preferences.Icon.ICON_FOREGROUND_ONLY) && passedIcon === fullIcon.foreground
-            ) {
-                // 宿主误判背景为简单色而只传入前景层, 换回完整图标并还原图标尺寸
-                args(iconIndex).set(fullIcon)
-                instance?.let { builder ->
-                    ReflectCache.getField<Any>(builder, "this$0")
-                        ?.let { ReflectCache.getField<Int>(it, "mIconSize") }
-                        ?.let { ReflectCache.setField(builder, "mFinalIconSize", it) }
+            val renderState = state
+
+            if (iconIndex >= 0 && passedIcon != null) {
+                when (
+                    SplashLegacyIconPolicy.decideCreateIconAction(
+                        isLegacy = isLegacy,
+                        iconProcessed = renderState?.iconProcessed == true,
+                        hasPassedIcon = true,
+                        hasCurrentIcon = currentIconDrawable != null,
+                        foregroundOnlyPref = prefs.get(Preferences.Icon.ICON_FOREGROUND_ONLY),
+                        passedIsCurrentAdaptiveForeground = fullIcon != null && passedIcon === fullIcon.foreground,
+                    )
+                ) {
+                    SplashLegacyIconPolicy.CreateIconAction.SWAP_BACK_FULL_ADAPTIVE -> {
+                        // 宿主误判背景为简单色而只传入前景层, 换回完整图标并还原图标尺寸
+                        args(iconIndex).set(fullIcon)
+                        restoreFinalIconSizeToDefault(instance)
+                        printLog { "createIconDrawable(): foreground-only icon swapped back to full adaptive icon" }
+                    }
+
+                    SplashLegacyIconPolicy.CreateIconAction.RESTORE_UPSTREAM_LEGACY -> {
+                        // 宿主走 !processAdaptiveIcon -> ShapeIconFactory(legacy=true) 传入的是二次栅格化的 BitmapDrawable；
+                        // 直接换回上游纯净图标，既可在 OEM 绕过 BaseIconFactory 时彻底兜底消除白边/缩小，
+                        // 也避免重复调用 processIconDrawable 及破坏矢量源/低分位图原分辨率。
+                        args(iconIndex).set(currentIconDrawable!!.convertToSquareDrawable())
+                        printLog { "createIconDrawable(): restored clean upstream icon on legacy path" }
+                    }
+
+                    SplashLegacyIconPolicy.CreateIconAction.FALLBACK_PROCESS -> {
+                        printLog { "createIconDrawable(): icon not processed upstream, fallback processing" }
+                        val processed = processIconDrawable(passedIcon)
+                        if (legacyIndex >= 0 && SplashLegacyIconPolicy.shouldForceLegacyAfterCustomSplashReplace(
+                                wasLegacy = isLegacy,
+                                iconReplaced = processed !== passedIcon,
+                                isHidden = renderState?.hidden == true,
+                                resultIsAdaptive = processed is AdaptiveIconDrawable,
+                                resultIsAnimatable = processed is Animatable,
+                            )
+                        ) {
+                            args(iconIndex).set(processed.convertToSquareDrawable())
+                            args(legacyIndex).set(true)
+                            restoreFinalIconSizeToDefault(instance)
+                            printLog { "createIconDrawable(): switched replaced custom splash icon to legacy mode" }
+                        } else {
+                            args(iconIndex).set(processed)
+                            if (!isLegacy && processed !== passedIcon) {
+                                restoreFinalIconSizeToDefault(instance)
+                            }
+                        }
+                    }
+
+                    SplashLegacyIconPolicy.CreateIconAction.KEEP_AS_IS -> Unit
                 }
-                printLog { "createIconDrawable(): foreground-only icon swapped back to full adaptive icon" }
-            } else if (passedIcon != null && passedIcon !== currentIconDrawable) {
-                printLog { "createIconDrawable(): icon not processed upstream, fallback processing" }
-                args(iconIndex).set(processIconDrawable(passedIcon))
             }
             if (currentUseBigHyperOSLagerIcon == true) {
                 val size = ReflectCache.getField<Int>(instance!!, "mFinalIconSize") ?: 0
@@ -393,7 +461,50 @@ object IconHookHandler : BaseHookHandler() {
             }
         }
 
-        // 不使用自带的图标缩放, 防止在 HyperOS 上出现图标白边及图标错位
+        // Android 12–17 启动画面非自适应图标主入口：ShapeIconFactory.createScaledBitmap(Drawable, int)
+        // 直接按 iconBitmapSize 在透明画布居中绘制，绕过系统白色 AdaptiveIconDrawable 包装与 0.5648/0.92 缩小。
+        SystemUIHooker.Members.createScaledBitmap_BaseIconFactory.addBeforeHook {
+            if (!GenerateHookHandler.isHooking) return@addBeforeHook
+            val argDrawable = argOrNull(0) as? Drawable ?: return@addBeforeHook
+            val source = (if (state?.iconProcessed == true) currentIconDrawable else null) ?: argDrawable
+            val targetSize = SplashIconFactoryResolver.resolveIconBitmapSize(instance, startingSurfaceIconSizePx)
+            printLog { "createScaledBitmap_BaseIconFactory(): bypass system white-border wrap & shrink (size=$targetSize)" }
+            result = source.renderUnwrappedSplashBitmap(targetSize)
+        }
+
+        // Android 16 QPR2 / Android 17 Kotlin BaseIconFactory 核心实现（R8 常将 createScaledBitmap 内联至此）
+        SystemUIHooker.Members.createBadgedIconBitmap_BaseIconFactory.addBeforeHook {
+            if (!GenerateHookHandler.isHooking) return@addBeforeHook
+            val argDrawable = argOrNull(0) as? Drawable ?: return@addBeforeHook
+            val source = (if (state?.iconProcessed == true) currentIconDrawable else null) ?: argDrawable
+            val targetSize = SplashIconFactoryResolver.resolveIconBitmapSize(instance, startingSurfaceIconSizePx)
+            val returnType = SystemUIHooker.Members.createBadgedIconBitmap_BaseIconFactory.returnType
+            if (returnType != null) {
+                val bitmap = source.renderUnwrappedSplashBitmap(targetSize)
+                val bitmapInfo = SplashBitmapInfoFactory.create(returnType, bitmap)
+                if (bitmapInfo != null) {
+                    printLog { "createBadgedIconBitmap_BaseIconFactory(): bypass system white-border wrap & shrink (size=$targetSize)" }
+                    result = bitmapInfo
+                    return@addBeforeHook
+                }
+                bitmap.recycle()
+            }
+            if (SplashBitmapInfoFactory.disableLegacyWrappingOnIconOptions(argOrNull(1))) {
+                if (source !== argDrawable) args(0).set(source)
+                printLog { "createBadgedIconBitmap_BaseIconFactory(): disabled wrapNonAdaptiveIcon via IconOptions fallback" }
+            }
+        }
+
+        // Android 15–17 直接调用 BaseIconFactory.wrapToAdaptiveIcon 的兼容防线（透明底 + 原比例，不缩 0.5648）
+        SystemUIHooker.Members.wrapToAdaptiveIcon_BaseIconFactory.addBeforeHook {
+            if (!GenerateHookHandler.isHooking) return@addBeforeHook
+            val argDrawable = argOrNull(0) as? Drawable ?: return@addBeforeHook
+            val source = (if (state?.iconProcessed == true) currentIconDrawable else null) ?: argDrawable
+            printLog { "wrapToAdaptiveIcon_BaseIconFactory(): avoid white-border adaptive wrap" }
+            result = source as? AdaptiveIconDrawable ?: TransparentAdaptiveIconDrawable(source)
+        }
+
+        // Android 12–16 QPR1 兼容：不使用自带的图标缩放, 防止出现图标白边及图标错位
         SystemUIHooker.Members.normalizeAndWrapToAdaptiveIcon.addBeforeHook {
             if (GenerateHookHandler.isHooking) {
                 printLog { "normalizeAndWrapToAdaptiveIcon(): avoid shrink icon by system ui" }
@@ -433,8 +544,9 @@ object IconHookHandler : BaseHookHandler() {
             if (!GenerateHookHandler.isHooking) return@addBeforeHook
 
             (argOrNull(0) as? Drawable)?.let { drawable ->
-                printLog { "createIconBitmap_BaseIconFactory(): avoid shrink icon by system ui" }
-                result = drawable.drawable2Bitmap(getIconSize(drawable))
+                val targetSize = SplashIconFactoryResolver.resolveIconBitmapSize(instance, startingSurfaceIconSizePx)
+                printLog { "createIconBitmap_BaseIconFactory(): avoid shrink icon by system ui (size=$targetSize)" }
+                result = drawable.renderUnwrappedSplashBitmap(targetSize)
             }
         }
 
@@ -491,7 +603,7 @@ object IconHookHandler : BaseHookHandler() {
             // 此处拿到的仍是未处理的原始图标。实例身份判定, 上游已处理则跳过
             val icon = argOrNull(0) as? Drawable ?: return@addBeforeHook
             var effectiveIcon = icon
-            if (icon !== currentIconDrawable) {
+            if (state?.iconProcessed != true && icon !== currentIconDrawable) {
                 printLog { "ImmobileIconDrawable(): icon not processed upstream, fallback processing" }
                 effectiveIcon = processIconDrawable(icon)
                 args(0).set(effectiveIcon)
@@ -586,7 +698,7 @@ object IconHookHandler : BaseHookHandler() {
      */
     fun processIconDrawable(oriDrawable: Drawable): Drawable {
         val renderState = state ?: return oriDrawable
-        if (oriDrawable === currentIconDrawable) return oriDrawable
+        if (renderState.iconProcessed && oriDrawable === currentIconDrawable) return oriDrawable
         val shrinkIconType = prefs.get(Preferences.Icon.SHRINK_ICON)
 
         val isHideSplashScreenIcon = prefs.get(Preferences.Icon.ENABLE_HIDE_SPLASH_SCREEN_ICON) &&
@@ -601,6 +713,7 @@ object IconHookHandler : BaseHookHandler() {
         if (isHideSplashScreenIcon) {
             printLog { "getIcon(): draw TRANSPARENT icon" }
             renderState.hidden = true
+            renderState.iconProcessed = true
             renderState.rawAppIconGuaranteed = false
             renderState.sourceTag = "hidden"
             renderState.shrink = false
@@ -626,7 +739,10 @@ object IconHookHandler : BaseHookHandler() {
         when (shrinkIconType) {
             ShrinkIconType.NotShrinkIcon.ordinal -> currentIsNeedShrinkIcon = false
             ShrinkIconType.ShrinkLowResolutionIcon.ordinal -> currentIsNeedShrinkIcon =
-                if (sourceDrawable !is AdaptiveIconDrawable) sourceDrawable.intrinsicWidth < iconSize / 1.5 else false
+                if (sourceDrawable !is AdaptiveIconDrawable) {
+                    val intrinsicW = sourceDrawable.intrinsicWidth
+                    intrinsicW > 0 && intrinsicW < iconSize / 1.5
+                } else false
 
             ShrinkIconType.ShrinkAllIcon.ordinal -> currentIsNeedShrinkIcon = true
         }
@@ -671,7 +787,16 @@ object IconHookHandler : BaseHookHandler() {
                 iconDrawable
             }
         currentIconDrawable = finalIconDrawable
+        renderState.iconProcessed = true
         return finalIconDrawable
+    }
+
+    private fun restoreFinalIconSizeToDefault(builder: Any?) {
+        builder ?: return
+        ReflectCache.getField<Any>(builder, "this$0")
+            ?.let { ReflectCache.getField<Int>(it, "mIconSize") }
+            ?.takeIf { it > 0 }
+            ?.let { ReflectCache.setField(builder, "mFinalIconSize", it) }
     }
 
     /**

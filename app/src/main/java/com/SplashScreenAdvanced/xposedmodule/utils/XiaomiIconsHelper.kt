@@ -31,14 +31,40 @@ import com.SplashScreenAdvanced.xposedmodule.hook.utils.toTyped
  */
 class XiaomiIconsHelper(private val context: Context, private val classLoader: ClassLoader) {
     private val miuiHomeContext by lazy {
-        context.createPackageContext(
-            "com.miui.home",
-            Context.CONTEXT_INCLUDE_CODE or Context.CONTEXT_IGNORE_SECURITY
-        )
+        runCatching {
+            context.createPackageContext(
+                "com.miui.home",
+                Context.CONTEXT_INCLUDE_CODE or Context.CONTEXT_IGNORE_SECURITY
+            )
+        }.getOrNull()
     }
 
+    private val miuiPluginContext by lazy {
+        runCatching {
+            context.createPackageContext(
+                "miui.systemui.plugin",
+                Context.CONTEXT_INCLUDE_CODE or Context.CONTEXT_IGNORE_SECURITY
+            )
+        }.getOrNull()
+    }
+
+    /**
+     * `com.miui.maml.util.LargeIconsHelper` 在 HyperOS 4 上可能不再位于 `com.miui.home`，
+     * 而是打包在 `miui.systemui.plugin`（系统界面组件）中；按序探测并负缓存，避免每次启动重复抛 CNFE。
+     */
     private val largeIconsHelperClazz by lazy {
-        "com.miui.maml.util.LargeIconsHelper".toClass(loader = miuiHomeContext.classLoader)
+        val candidates = listOfNotNull(
+            miuiHomeContext?.classLoader,
+            miuiPluginContext?.classLoader,
+            classLoader,
+        )
+        candidates.firstNotNullOfOrNull { loader ->
+            "com.miui.maml.util.LargeIconsHelper".toClassOrNull(loader = loader)
+        }.also { resolved ->
+            if (resolved == null) {
+                XMLog.w { "[XiaomiIconsHelper] LargeIconsHelper unavailable in miui.home / miui.systemui.plugin / SystemUI; MIUI large icon disabled" }
+            }
+        }
     }
 
     private val dependencyClazz by lazy {
@@ -175,28 +201,28 @@ class XiaomiIconsHelper(private val context: Context, private val classLoader: C
     }
 
     private val hasLargeIconMethod by lazy {
-        largeIconsHelperClazz.findMethod {
+        largeIconsHelperClazz?.findMethod {
             name = "hasLargeIcon"
             parameters(String::class, String::class, String::class, UserHandle::class)
         }?.toTyped<Boolean>()
     }
 
     private val getLargeIconConfigFileMethod by lazy {
-        largeIconsHelperClazz.findMethod {
+        largeIconsHelperClazz?.findMethod {
             name = "getLargeIconConfigFile"
             parameters(String::class, Boolean::class)
         }?.toTyped<Any>()
     }
 
     private val getLargeIconDrawableMethod by lazy {
-        largeIconsHelperClazz.findMethod {
+        largeIconsHelperClazz?.findMethod {
             name = "getLargeIconDrawable"
             parameters(Context::class, String::class, String::class, String::class, String::class, Long::class, UserHandle::class)
         }?.toTyped<Any>()
     }
 
     private val sManagerListField by lazy {
-        largeIconsHelperClazz.findField { name = "sManagerList" }
+        largeIconsHelperClazz?.findField { name = "sManagerList" }
     }
 
     private val hasLargeIconCache = ConcurrentHashMap<String, Boolean>()
@@ -228,29 +254,32 @@ class XiaomiIconsHelper(private val context: Context, private val classLoader: C
             if (hooksInstalled) return
             hooksInstalled = true
             try {
+                val homeCtx = miuiHomeContext ?: return
                 // 防止获取到 System UI 的 Resources
                 HookManager(true) {
-                    "miuix.pickerwidget.date.CalendarFormatSymbols".toClassOrNull(loader = miuiHomeContext.classLoader)
+                    "miuix.pickerwidget.date.CalendarFormatSymbols".toClassOrNull(loader = homeCtx.classLoader)
                         ?.findMethod { name = "getWeekDays" }
                 }.addReplaceHook({ true }) {
-                    val resources = miuiHomeContext.resources
+                    val resources = homeCtx.resources
                     val id = resources.getIdentifier("week_days", "array", "com.miui.home")
                     resources.getStringArray(id)
                 }.startHook(SystemUIHooker.module)
 
                 // 为获取完美图标时设置一个缓存时间, 避免获取费时图标(如天气)时, 经常显示不出数据的问题 原调用为固定值 0.
                 HookManager(true) {
-                    "com.miui.maml.util.AppIconsHelper".toClassOrNull(loader = miuiHomeContext.classLoader)
+                    "com.miui.maml.util.AppIconsHelper".toClassOrNull(loader = homeCtx.classLoader)
                         ?.findMethod { name = "getFancyIconDrawable" }
                 }.addBeforeHook({ true }) {
                     val packageName = args(args.indexOfFirst { it is String }).string()
                     val cacheTimeIndex = args.indexOfFirst { it is Long }
-                    args(cacheTimeIndex).set(getCacheTime(packageName))
+                    if (cacheTimeIndex != -1) {
+                        args(cacheTimeIndex).set(getCacheTime(packageName))
+                    }
                 }.startHook(SystemUIHooker.module)
 
                 // 只获取本地天气数据, 不获取网络数据; 参考 https://zhuti.designer.xiaomi.com/docs/blog/weatherApi.html
                 HookManager(true) {
-                    "com.miui.maml.data.ContentProviderBinder".toClassOrNull(loader = miuiHomeContext.classLoader)
+                    "com.miui.maml.data.ContentProviderBinder".toClassOrNull(loader = homeCtx.classLoader)
                         ?.findMethod { name = "getUriText" }
                 }.addAfterHook({ true }) {
                     if (result == "content://weather/actualWeatherData/1")
@@ -269,6 +298,7 @@ class XiaomiIconsHelper(private val context: Context, private val classLoader: C
      * @return 如果程序包有大图标则返回 `true`，否则返回 `false`。
      */
     fun hasLargeIcon(packageName: String): Boolean {
+        if (largeIconsHelperClazz == null) return false
         refreshLargeIconConfigIfStale()
         // 异常也写入缓存 (负缓存): getOrPut 不缓存异常, 不拦的话每次启动
         // 都会对同一包重复 invoke + 打全栈日志
@@ -290,6 +320,7 @@ class XiaomiIconsHelper(private val context: Context, private val classLoader: C
      * @return 如果成功获取大图标的尺寸则返回该尺寸，否则在捕获异常后返回null。
      */
     fun getLargeIconSize(packageName: String): String? {
+        if (largeIconsHelperClazz == null) return null
         refreshLargeIconConfigIfStale()
         if (packageName in largeIconSizeMisses) return null
         return largeIconSizeCache[packageName] ?: try {
@@ -315,7 +346,10 @@ class XiaomiIconsHelper(private val context: Context, private val classLoader: C
         synchronized(installLock) {
             val innerNow = SystemClock.elapsedRealtime()
             if (innerNow - largeIconConfigLoadedAt < LARGE_ICON_CONFIG_TTL_MS) return
-            sManagerListField?.setValueTo(null, null)
+            try {
+                sManagerListField?.setValueTo(null, null)
+            } catch (_: Throwable) {
+            }
             hasLargeIconCache.clear()
             largeIconSizeCache.clear()
             // 失败负缓存随配置一起过期: TTL 后重试, 把最坏日志量压到 1 栈/分钟/包
@@ -332,13 +366,15 @@ class XiaomiIconsHelper(private val context: Context, private val classLoader: C
      * @return 原始大图标可绘制对象，如果未找到则为 null
      */
     fun getLargeIconDrawable(packageName: String): Drawable? {
+        if (largeIconsHelperClazz == null) return null
         if (packageName in largeIconDrawableMisses) return null
         return try {
             ensureHooksInstalled()
+            val hostCtx = miuiHomeContext ?: miuiPluginContext ?: context
             getLargeIconDrawableMethod?.invoke(
-                null, miuiHomeContext, packageName, null, "desktop", null, 0L, userHandleCurrent
+                null, hostCtx, packageName, null, "desktop", null, 0L, userHandleCurrent
             )?.let { largeIcon ->
-                ReflectCache.invokeMethod<Drawable>(largeIcon, "getDrawable")
+                ReflectCache.invokeMethod<Drawable>(largeIcon, "getDrawable") ?: (largeIcon as? Drawable)
             }
         } catch (e: Throwable) {
             largeIconDrawableMisses += packageName

@@ -44,6 +44,21 @@ fun Drawable.drawable2Bitmap(size: Int): Bitmap {
     return bitmap
 }
 
+/**
+ * 将图标按原比例居中栅格化到 [size] x [size] 透明画布（无系统白底、无 0.5648/0.92 缩小）
+ *
+ * 用于替代 `BaseIconFactory` 在启动画面 legacy 路径上对非自适应图标强行包裹白色底板与缩小。
+ */
+fun Drawable.renderUnwrappedSplashBitmap(size: Int): Bitmap {
+    val targetSize = size.coerceAtLeast(1)
+    val originalBounds = Rect(bounds)
+    return try {
+        convertToSquareDrawable().drawable2Bitmap(targetSize)
+    } finally {
+        bounds = originalBounds
+    }
+}
+
 /** Palette 量化边长。再大只会增加启动链路耗时, 对主色几乎没有收益 */
 private const val PALETTE_MAX_SIZE = 48
 
@@ -125,8 +140,8 @@ fun Drawable.convertToSquareDrawable(): Drawable {
         override fun onBoundsChange(b: Rect) {
             super.onBoundsChange(b)
             // 与旧位图实现一致: 方形区域边长取 max(w,h), 源按原始比例居中
-            val cw = w * b.width() / side
-            val ch = h * b.height() / side
+            val cw = (w.toLong() * b.width() / side).toInt()
+            val ch = (h.toLong() * b.height() / side).toInt()
             val l = b.left + (b.width() - cw) / 2
             val t = b.top + (b.height() - ch) / 2
             src.setBounds(l, t, l + cw, t + ch)
@@ -140,6 +155,19 @@ fun Drawable.convertToSquareDrawable(): Drawable {
 
         override fun setColorFilter(colorFilter: ColorFilter?) {
             src.colorFilter = colorFilter
+        }
+
+        override fun mutate(): Drawable {
+            src.mutate()
+            return this
+        }
+
+        override fun getConstantState(): ConstantState? {
+            val childState = src.constantState ?: return null
+            return object : ConstantState() {
+                override fun newDrawable(): Drawable = childState.newDrawable().convertToSquareDrawable()
+                override fun getChangingConfigurations(): Int = childState.changingConfigurations
+            }
         }
 
         @Deprecated("Deprecated in Java")
