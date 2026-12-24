@@ -33,7 +33,15 @@ A [libxposed](https://github.com/libxposed) module that customizes the native An
 
 ## Features
 
-Grouped by the module's settings pages. Most options hot-reload right after they are changed — no reboot needed.
+Settings are organized into five horizontal dock pages — Home (module status and scope), Icon, Background, Display and Module — each split into titled sections, with a search bar in the top capsule that jumps straight to a single setting. Most options hot-reload right after they are changed — no reboot needed.
+
+| Page | Sections |
+|:---|:---|
+| Home | Scope |
+| Icon | Shape & size · Icon source · Quality · Per-app rules |
+| Background | Background color · Per-app rules · System compatibility |
+| Display | Timing & visibility · Branding image · Compatibility & disable |
+| Module | Appearance · Launcher & logs · Backup & restore · About · Updates · Open-source licenses |
 
 <table>
 <tr>
@@ -43,8 +51,9 @@ Grouped by the module's settings pages. Most options hot-reload right after they
 
 - Force the native Splash Screen
 - Splash icon follows the launcher / icon pack / Xiaomi large icons
-- Ignore the icon an app adapts by itself (also fixes square corners)
-- Hide the icon, draw rounded corners, shrink the icon, blurred backdrop, remove the stroke
+- Ignore the icon an app adapts by itself (also fixes square corners), plus fix non-adaptive white borders and shrinking on Android 16 QPR2+ / 17
+- Hide the icon, draw rounded corners, shrink the icon, blurred backdrop, and strip both runtime and baked Xiaomi grey strokes
+- Quality enhancement: 3-tier real-time GPU (AGSL) / CPU edge-directed SR & anti-aliasing (EEDI + 2× SSAA + FXAA + AMD CAS), plus offline ncnn/Vulkan Waifu2x super-resolution cache
 
 </td>
 <td width="50%" valign="top">
@@ -75,32 +84,16 @@ Grouped by the module's settings pages. Most options hot-reload right after they
 
 - Custom scope (exclude / only selected)
 - Replace out-of-scope apps with a blank splash screen
-- Back up and restore settings
-- Hide the module's launcher icon, two-pane layout on large screens
+- Back up and restore settings, plus in-app Stable / Preview dual-channel update checks
+- Hide the module's launcher icon, two-pane layout on large screens, and FairMemory coordination
 
 </td>
 </tr>
 </table>
 
-MIUI / HyperOS and ColorOS are handled by dedicated branches; other systems use the generic AOSP path.
+MIUI / HyperOS (including HyperOS 4) and ColorOS (including ColorOS 17) are handled by dedicated branches; other systems use the generic AOSP path.
 
-### Settings UI
-
-The UI and runtime use native Android Views and integrate [LumenCoacervationEngine](https://github.com/Meguvizarchic/LumenCoacervationEngine) `1.6.2` together with the Meguviz family ([MeguvizHook](https://github.com/Meguvizarchic/MeguvizHook), [DexMeguviz](https://github.com/Meguvizarchic/DexMeguviz), [MeguvizRef](https://github.com/Meguvizarchic/MeguvizRef), [MeguvizUI](https://github.com/Meguvizarchic/MeguvizUI), [MeguvizAndroid](https://github.com/Meguvizarchic/MeguvizAndroid), [MeguvizDrawable](https://github.com/Meguvizarchic/MeguvizDrawable), [MeguvizMemory](https://github.com/Meguvizarchic/MeguvizMemory)). Native Activities host the settings pages; engine surfaces style cards, the floating top capsule, the dock and dialogs. The engine's container morph controller drives secondary-page entry, closing, and predictive back, and its pager, accordion and text chain drive page switching and the expansion of dependent rows. Switches, checkboxes and text fields wear the engine's surfaces and drawables, sliders are the engine's own slider, and color gestures use native widgets and Canvas; the Meguviz libraries own Hook dispatch, QueryIR DEX resolution, view identity, drawables, window insets, managed memory domains and reflection.
-
-The settings are five horizontal dock pages: Home (module status and scope), Icon, Background, Display and Module. Each page groups its rows under titled sections, and the search in the top capsule jumps straight to a single setting, switching page and highlighting the row.
-
-| Page | Sections |
-|:---|:---|
-| Home | Scope |
-| Icon | Shape & size · Icon source · Quality · Per-app rules |
-| Background | Background color · Per-app rules · System compatibility |
-| Display | Timing & visibility · Branding image · Compatibility & disable |
-| Module | Appearance · Launcher & logs · Backup & restore · About · Updates · Open-source licenses |
-
-The Module page's Appearance section provides soft light or advanced glass, classic or wallpaper-derived colors, a background image, and optional live backdrop sampling of this app window. The engine automatically falls back when advanced rendering fails and stores its material health state in the module app’s private storage.
-
-The app UI and page state no longer use Compose, Miuix, Navigation 3, or Koin. Existing preference keys, application selection and saving, backup formats, and FairMemory restoration tokens remain compatible. Native saved state restores application lists and editing drafts, and the legacy `hyperx-compose` module has been removed from the build.
+The settings UI and runtime are built on native Android Views with [LumenCoacervationEngine](https://github.com/Meguvizarchic/LumenCoacervationEngine) `1.6.6` and the Meguviz family ([MeguvizHook](https://github.com/Meguvizarchic/MeguvizHook) / `hook-dsl`, [DexMeguviz](https://github.com/Meguvizarchic/DexMeguviz), [MeguvizRef](https://github.com/Meguvizarchic/MeguvizRef), [MeguvizUI](https://github.com/Meguvizarchic/MeguvizUI), [MeguvizAndroid](https://github.com/Meguvizarchic/MeguvizAndroid), [MeguvizDrawable](https://github.com/Meguvizarchic/MeguvizDrawable), [MeguvizMemory](https://github.com/Meguvizarchic/MeguvizMemory)): the engine provides materials, floating bars, pager and controls, while the Meguviz family owns hook dispatch and hot reload, QueryIR DEX resolution, view and Drawable lifecycles, window insets, reflection and managed memory domains.
 
 ---
 
@@ -108,10 +101,10 @@ The app UI and page state no longer use Compose, Miuix, Navigation 3, or Koin. E
 
 | Item | Description |
 |:---|:---|
-| **System** | Android 12 or later (`minSdk 31`) |
+| **System** | Android 12 – 18 (`minSdk 31`, adapted for Android 17 with forward compatibility for Android 18 / API 38) |
 | **Framework** | Any framework implementing [libxposed](https://github.com/libxposed) **API 101**; **API 102** additionally supports hot reload |
 | **Scope** | At least the **System UI** scope (`com.android.systemui`) must be enabled |
-| **Adaptation** | Primarily covers MIUI / HyperOS and ColorOS; other ROMs use the generic path |
+| **Adaptation** | Primarily covers MIUI / HyperOS (incl. HyperOS 4) and ColorOS (incl. ColorOS 17); other ROMs use the generic AOSP path |
 
 > [!NOTE]
 > With an API 101-only framework, hooks and settings hot-update still work, but after the module APK is updated you need to restart System UI (or reboot the phone if the system framework scope is enabled). API 102 hot-reloads automatically, so a restart is usually unnecessary.
@@ -190,8 +183,9 @@ This project is based on [GSWXXN/RestoreSplashScreen](https://github.com/GSWXXN/
 Main changes compared to upstream:
 
 - Module package name and project identity changed to `com.SplashScreenAdvanced.xposedmodule`
-- Exception isolation in the hook layer, reflection caches, memory and thread-safety fixes
-- Settings UI reorganized into horizontal dock pages and rebuilt on the Lumen engine and the Meguviz family; icon loading, start-up and page switching optimized
+- Exception isolation in the hook layer, reflection caches, QueryIR DEX resolution, memory and thread-safety fixes, plus Android 16 QPR2+ / 17 / 18 compatibility
+- Icon quality enhancement engine (real-time GPU AGSL / CPU EEDI + 2× SSAA + FXAA + AMD CAS and offline ncnn/Vulkan Waifu2x cache) plus HyperOS 4 baked-stroke removal
+- Settings UI reorganized into horizontal dock pages and rebuilt on the Lumen `1.6.6` engine and the Meguviz family; icon loading, start-up and page switching optimized
 - Release pipeline moved to GitHub Actions with Environment Secrets signing
 
 The original author's personal branding assets, community links and donation information have been removed, as they point to the original author rather than to this project.
@@ -207,10 +201,10 @@ The original author's personal branding assets, community links and donation inf
 | [MeguvizUI](https://github.com/Meguvizarchic/MeguvizUI) | Native View identity and lifecycle |
 | [MeguvizAndroid](https://github.com/Meguvizarchic/MeguvizAndroid) | Window sessions, insets and frame scheduling |
 | [MeguvizDrawable](https://github.com/Meguvizarchic/MeguvizDrawable) | Drawable ownership, FlightCache, and release |
-| [MeguvizHook](https://github.com/Meguvizarchic/MeguvizHook) | Hook dispatch and libxposed API 101/102 dual-backend hot reload |
+| [MeguvizHook](https://github.com/Meguvizarchic/MeguvizHook) | Hook DSL dispatch and libxposed API 101/102 dual-backend hot reload |
 | [DexMeguviz](https://github.com/Meguvizarchic/DexMeguviz) | QueryIR host DEX class lookup |
 | [MeguvizMemory](https://github.com/Meguvizarchic/MeguvizMemory) | Managed memory domains, pressure observer, and fair-memory coordination |
-| [ncnn](https://github.com/Tencent/ncnn) | Super-resolution inference for the quality enhancement |
+| [ncnn](https://github.com/Tencent/ncnn) | Vulkan / CPU inference engine for the offline super-resolution cache |
 | [waifu2x-ncnn-vulkan](https://github.com/nihui/waifu2x-ncnn-vulkan) | Super-resolution model (from waifu2x) |
 | [Hide My Applist](https://github.com/Dr-TSNG/Hide-My-Applist) | App list retrieval approach |
 | [MiuiHome_R](https://github.com/qqlittleice/MiuiHome_R) | Backup & restore logic reference |
