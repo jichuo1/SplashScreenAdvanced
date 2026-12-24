@@ -9,7 +9,10 @@ import com.SplashScreenAdvanced.xposedmodule.ui.settings.SettingsSearch
 import com.SplashScreenAdvanced.xposedmodule.ui.settings.SettingsSearchItem
 import com.SplashScreenAdvanced.xposedmodule.ui.settings.SettingsSection
 import com.SplashScreenAdvanced.xposedmodule.ui.settings.SettingsTab
+import com.SplashScreenAdvanced.xposedmodule.utils.DeviceUtils
+import com.SplashScreenAdvanced.xposedmodule.utils.enhance.IconEnhanceEngine
 import com.SplashScreenAdvanced.xposedmodule.utils.enhance.Resampler
+import com.SplashScreenAdvanced.xposedmodule.wrapper.NoStrokeAdaptiveIconDrawable
 import com.lumen.coacervation.engine.interaction.ElasticGroupNode
 import com.lumen.coacervation.engine.interaction.ElasticMotionGroupPolicy
 import java.io.File
@@ -331,7 +334,7 @@ class NativeUiAndEnhanceGateTest {
     }
 
     @Test
-    fun lumen165AndFamilyStandardsRemainWired() {
+    fun lumen166AndFamilyStandardsRemainWired() {
         val appDir = listOf(File("app"), File(".")).first {
             File(it, "src/main/AndroidManifest.xml").isFile
         }
@@ -342,7 +345,11 @@ class NativeUiAndEnhanceGateTest {
         val pkgDir = File(appDir, "src/main/java/com/SplashScreenAdvanced/xposedmodule")
 
         val toml = tomlFile.readText()
-        assertTrue(toml.contains("""lumen = "1.6.5""""))
+        assertTrue(toml.contains("""lumen = "1.6.6""""))
+        assertTrue(toml.contains("meguviz-hook-dsl"))
+
+        val runtime = File(pkgDir, "hook/modern/MeguvizHookRuntime.kt").readText()
+        assertTrue(runtime.contains("io.github.jichuo1.meguviz.hook.dsl.hook"))
 
         val engineControls = File(pkgDir, "ui/nativeview/EngineControls.kt").readText()
         assertTrue(engineControls.contains("LumenSliderShape.CAPSULE"))
@@ -377,5 +384,161 @@ class NativeUiAndEnhanceGateTest {
         val hookManager = File(pkgDir, "hook/base/HookManager.kt").readText()
         assertTrue(hookManager.contains("ParameterAccess.READ_ARGS_VIEW"))
         assertTrue(hookManager.contains("ParameterAccess.MUTABLE_ARGS"))
+    }
+
+    // ---------- Upgraded Icon SR / AA Pipeline & Tier Separation ----------
+
+    @Test
+    fun resamplerBleedDirectionalSsaaAndFxaaCasPreservePremulAndSeparateTiers() {
+        // 1. Transparent edge bleeding prevents dark halo RGB without introducing alpha.
+        val edge = IntArray(16) { 0x00000000 }
+        edge[5] = 0xFFFF4020.toInt()
+        val bled = Resampler.bleedTransparentEdges(edge.copyOf(), 4, 4, passes = 2)
+        assertEquals(0, bled[4] ushr 24)
+        assertEquals(0xFF, (bled[4] ushr 16) and 0xFF)
+
+        // 2. Build a crisp 32x32 diagonal red-on-white test icon to exercise upscaling + FXAA + CAS.
+        val srcW = 32; val srcH = 32
+        val icon = IntArray(srcW * srcH) { idx ->
+            val x = idx % srcW; val y = idx / srcW
+            when {
+                x < 2 || y < 2 || x >= srcW - 2 || y >= srcH - 2 -> 0x00000000
+                x + y < 32 -> 0xFFFF2A2A.toInt()
+                else -> 0xFFFFFFFF.toInt()
+            }
+        }
+        val premul = Resampler.premultiply(Resampler.bleedTransparentEdges(icon.copyOf(), srcW, srcH, passes = 2))
+
+        fun runTier(level: Int): IntArray {
+            val spec = IconEnhanceEngine.tierSpec(level)
+            val up = Resampler.upscaleDirectional(premul, srcW, srcH, 96, 96, spec.directionalWeight, spec.antiRinging)
+            val aaCas = Resampler.fxaaAndCas(up, 96, 96, spec.aaUpscale, spec.casUpscale)
+            // Verify strict premultiplied alpha invariant: rgb <= a for every pixel.
+            for (p in aaCas) {
+                val a = p ushr 24
+                assertTrue("premul R > A", ((p ushr 16) and 0xFF) <= a)
+                assertTrue("premul G > A", ((p ushr 8) and 0xFF) <= a)
+                assertTrue("premul B > A", (p and 0xFF) <= a)
+            }
+            return Resampler.unpremultiply(aaCas)
+        }
+
+        val lv1 = runTier(1)
+        val lv2 = runTier(2)
+        val lv3 = runTier(3)
+        assertFalse("Lv1 and Lv2 must visibly differ", lv1.contentEquals(lv2))
+        assertFalse("Lv2 and Lv3 must visibly differ", lv2.contentEquals(lv3))
+        assertFalse("Lv1 and Lv3 must visibly differ", lv1.contentEquals(lv3))
+
+        // 3. Tier specs must monotonically escalate & enable vector SSAA / 2-stage SR on higher tiers.
+        val s1 = IconEnhanceEngine.tierSpec(1)
+        val s2 = IconEnhanceEngine.tierSpec(2)
+        val s3 = IconEnhanceEngine.tierSpec(3)
+        assertTrue(s1.aaUpscale < s2.aaUpscale && s2.aaUpscale < s3.aaUpscale)
+        assertTrue(s1.casUpscale < s2.casUpscale && s2.casUpscale < s3.casUpscale)
+        assertEquals(0, s1.vectorSsaaMaxPx)
+        assertEquals(960, s2.vectorSsaaMaxPx)
+        assertEquals(1152, s3.vectorSsaaMaxPx)
+        assertFalse(s2.twoStageSr)
+        assertTrue(s3.twoStageSr)
+
+        // 4. Area downsample preserves solid color accurately across arbitrary & non-square proportional ratios.
+        val solid = IntArray(100 * 100) { 0xFF336699.toInt() }
+        val down = Resampler.downsampleArea(solid, 100, 100, 64, 64)
+        assertEquals(64 * 64, down.size)
+        assertEquals(0xFF336699.toInt(), down[32 * 64 + 32])
+
+        val rect = IntArray(200 * 100) { 0xFF4488CC.toInt() }
+        val downRect = Resampler.downsampleArea(rect, 200, 100, 100, 50)
+        assertEquals(100 * 50, downRect.size)
+        assertEquals(0xFF4488CC.toInt(), downRect[25 * 100 + 50])
+        assertEquals(0, Resampler.downsampleArea(rect, 200, 100, 0, 50).size)
+    }
+
+    // ---------- Xiaomi Baked Stroke Removal & Android 18 Forward Compat ----------
+
+    @Test
+    fun bakedMiuiStrokeRemovalStripsGreyPerimeterOnLightIconOnly() {
+        val size = 96
+        fun makeSquircle(fill: Int, border: Int): IntArray = IntArray(size * size) { idx ->
+            val x = idx % size; val y = idx / size
+            val margin = 8
+            val inOuter = x in margin until (size - margin) && y in margin until (size - margin)
+            val inInner = x in (margin + 2) until (size - margin - 2) && y in (margin + 2) until (size - margin - 2)
+            when {
+                !inOuter -> 0x00000000
+                !inInner -> border
+                else -> fill
+            }
+        }
+
+        // Case 1: White HyperOS icon with baked #CECECE 2px grey stroke -> stripped to white, alpha preserved.
+        val strokedWhite = makeSquircle(fill = 0xFFFFFFFF.toInt(), border = 0xFFCECECE.toInt())
+        assertTrue(NoStrokeAdaptiveIconDrawable.stripBakedMiuiStrokePixels(strokedWhite, size, size))
+        assertEquals(0xFFFFFFFF.toInt(), strokedWhite[48 * size + 8])
+        assertEquals(0x00000000, strokedWhite[48 * size + 7])
+
+        // Case 2: Colored blue border on white icon -> untouched (never destroys intentional app design).
+        val coloredBorder = makeSquircle(fill = 0xFFFFFFFF.toInt(), border = 0xFF2196F3.toInt())
+        val coloredCopy = coloredBorder.copyOf()
+        assertFalse(NoStrokeAdaptiveIconDrawable.stripBakedMiuiStrokePixels(coloredBorder, size, size))
+        assertArrayEquals(coloredCopy, coloredBorder)
+
+        // Case 3: Dark icon with grey border -> untouched.
+        val darkIcon = makeSquircle(fill = 0xFF202020.toInt(), border = 0xFF606060.toInt())
+        val darkCopy = darkIcon.copyOf()
+        assertFalse(NoStrokeAdaptiveIconDrawable.stripBakedMiuiStrokePixels(darkIcon, size, size))
+        assertArrayEquals(darkCopy, darkIcon)
+
+        // Case 4: Clean white icon without stroke -> untouched.
+        val cleanWhite = makeSquircle(fill = 0xFFFFFFFF.toInt(), border = 0xFFFFFFFF.toInt())
+        assertFalse(NoStrokeAdaptiveIconDrawable.stripBakedMiuiStrokePixels(cleanWhite, size, size))
+
+        // Case 5: White icon with baked stroke AND an interior transparent cutout -> exterior stroke stripped, interior cutout & ring preserved!
+        val withHole = makeSquircle(fill = 0xFFFFFFFF.toInt(), border = 0xFFCECECE.toInt())
+        for (y in 40 until 56) {
+            for (x in 40 until 56) {
+                val isHole = x in 42 until 54 && y in 42 until 54
+                withHole[y * size + x] = if (isHole) 0x00000000 else 0xFFCCCCCC.toInt()
+            }
+        }
+        assertTrue(NoStrokeAdaptiveIconDrawable.stripBakedMiuiStrokePixels(withHole, size, size))
+        assertEquals(0xFFFFFFFF.toInt(), withHole[48 * size + 8]) // exterior stroke stripped
+        assertEquals(0x00000000, withHole[48 * size + 48]) // interior hole still transparent
+        assertEquals(0xFFCCCCCC.toInt(), withHole[48 * size + 40]) // interior grey glyph ring preserved!
+
+        // Case 6: Full-bleed white icon with dark grey outer frame (firstOpaque == 0, no transparent margin) -> untouched.
+        val fullBleed = IntArray(size * size) { idx ->
+            val x = idx % size; val y = idx / size
+            if (x < 2 || y < 2 || x >= size - 2 || y >= size - 2) 0xFFCECECE.toInt() else 0xFFFFFFFF.toInt()
+        }
+        val fullBleedCopy = fullBleed.copyOf()
+        assertFalse(NoStrokeAdaptiveIconDrawable.stripBakedMiuiStrokePixels(fullBleed, size, size))
+        assertArrayEquals(fullBleedCopy, fullBleed)
+
+        // Case 7: Vertical gradient icon (top white, bottom mid-grey) -> untouched (4-side consistency gate).
+        val gradient = IntArray(size * size) { idx ->
+            val x = idx % size; val y = idx / size
+            val margin = 8
+            if (x !in margin until (size - margin) || y !in margin until (size - margin)) {
+                0x00000000
+            } else {
+                val t = (y - margin).toFloat() / (size - 2 * margin - 1)
+                val v = (255 - (t * 140).toInt()).coerceIn(0, 255)
+                (0xFF shl 24) or (v shl 16) or (v shl 8) or v
+            }
+        }
+        val gradientCopy = gradient.copyOf()
+        assertFalse(NoStrokeAdaptiveIconDrawable.stripBakedMiuiStrokePixels(gradient, size, size))
+        assertArrayEquals(gradientCopy, gradient)
+
+        // Case 8: HostDexLookup slash-normalized innerToken hint matches nested Java class names.
+        val nestedRule = com.SplashScreenAdvanced.xposedmodule.hook.utils.DexHostQueries
+            .startingWindowViewBuilder(NativeUiAndEnhanceGateTest::class.java.name)
+        val innerHint = nestedRule.branches.first().classNameContains
+        assertTrue(com.SplashScreenAdvanced.xposedmodule.hook.utils.HostDexLookup.matchesClass(WorkProbe::class.java, innerHint, null))
+
+        // Android 18 API constant sanity check.
+        assertEquals(38, DeviceUtils.API_ANDROID_18)
     }
 }

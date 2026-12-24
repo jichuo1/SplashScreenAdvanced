@@ -56,7 +56,12 @@ fun execShell(command: String): Int? {
             out.flush()
         }
         // 排空输出, 避免管道缓冲区写满后子进程阻塞
-        process.inputStream.use { it.readBytes() }
+        process.inputStream.use { input ->
+            val buf = ByteArray(1024)
+            while (input.read(buf) >= 0) {
+                // drain stdout/stderr
+            }
+        }
         process.waitFor()
     } catch (t: Throwable) {
         t.printStackTrace()

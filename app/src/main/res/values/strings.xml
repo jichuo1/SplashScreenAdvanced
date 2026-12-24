@@ -77,7 +77,7 @@
     <string name="add_icon_blur_bg">Add blurred background to shrunken icon</string>
     <string name="replace_icon_tips">With this option enabled, the Splash Screen icon can follow the theme. Most themed icons have low resolution and look blurry when scaled up.</string>
     <string name="icon_enhance">Icon quality enhancement</string>
-    <string name="icon_enhance_tips">Re-rasterize icons at the final display size and resample bitmap icons with high quality, eliminating blur and aliasing caused by the system\'s default upscaling. Higher levels sharpen more but take slightly longer.</string>
+    <string name="icon_enhance_tips">Resamples icons at display size with edge-directed anti-aliasing and adaptive sharpening, plus 2× supersampled anti-aliasing (SSAA) for vector and adaptive icons on higher tiers. Standard stays subtle, High visibly smooths jaggies and sharpens edges, and Ultra runs two-stage edge reconstruction for low-res bitmaps.</string>
     <string name="icon_enhance_off">Off</string>
     <string name="icon_enhance_standard">Standard</string>
     <string name="icon_enhance_high">High quality</string>

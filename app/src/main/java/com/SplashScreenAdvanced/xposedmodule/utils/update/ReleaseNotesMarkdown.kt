@@ -2,7 +2,7 @@ package com.SplashScreenAdvanced.xposedmodule.utils.update
 
 import java.net.URI
 
-/** Release notes use a bounded Markdown subset, rendered by native Views rather than remote HTML. */
+/** Release notes 有界 Markdown 子集解析器（原生 View 排版）。 */
 internal object ReleaseNotesMarkdown {
     enum class Kind { PARAGRAPH, HEADING, LIST, QUOTE, CODE, RULE, TABLE }
     enum class Style { BOLD, ITALIC, STRIKE, CODE, LINK }
@@ -13,81 +13,82 @@ internal object ReleaseNotesMarkdown {
         val content: Inline = Inline(""),
         val level: Int = 0,
         val centered: Boolean = false,
-        val rows: List<List<Inline>> = emptyList()
+        val rows: List<List<Inline>> = emptyList(),
     )
+
+    private val centerDiv = Regex("<div\\s+align=[\"']center[\"']\\s*>", RegexOption.IGNORE_CASE)
+    private val trailingHashes = Regex("\\s+#+\\s*$")
+    private val taskPrefix = Regex("^\\[([ xX])]\\s+")
+    private val tableDash = Regex(":?-{3,}:?")
+    private val escapable = "\\`*_{}[]()#+-.!|>~".toSet()
+    private val emphasisMarkers = listOf("***", "___", "**", "__", "~~", "*", "_")
+    private val fence = Regex("^ {0,3}(`{3,}|~{3,})")
+    private val heading = Regex("^ {0,3}(#{1,6})\\s+(.+)$")
+    private val list = Regex("^(\\s*)([-+*]|\\d+[.)])\\s+(.+)$")
+    private val alertMarker = Regex("\\[!(NOTE|TIP|IMPORTANT|WARNING|CAUTION)]")
 
     fun parse(source: String): List<Block> {
         val lines = source.replace("\r\n", "\n").replace('\r', '\n').lines()
         val blocks = mutableListOf<Block>()
         var centered = false
-        var index = 0
-        while (index < lines.size) {
-            val line = lines[index]
+        var i = 0
+        while (i < lines.size) {
+            val line = lines[i]
             val trimmed = line.trim()
+            val fenceMatch = fence.find(line)
+            val headMatch = heading.find(line)
+            val listMatch = list.find(line)
             when {
-                trimmed.isEmpty() -> index++
-                trimmed.matches(Regex("<div\\s+align=[\"']center[\"']\\s*>", RegexOption.IGNORE_CASE)) -> {
-                    centered = true; index++
-                }
-                trimmed.equals("</div>", true) -> { centered = false; index++ }
-                trimmed.equals("<details>", true) || trimmed.equals("</details>", true) -> index++
+                trimmed.isEmpty() -> i++
+                trimmed.matches(centerDiv) -> { centered = true; i++ }
+                trimmed.equals("</div>", true) -> { centered = false; i++ }
+                trimmed.equals("<details>", true) || trimmed.equals("</details>", true) -> i++
                 trimmed.startsWith("<summary>", true) -> {
-                    blocks += Block(Kind.HEADING, inline(trimmed.removeSurrounding("<summary>", "</summary>")), 3)
-                    index++
+                    val stripped = trimmed.drop(9).let { body ->
+                        if (body.endsWith("</summary>", true)) body.dropLast(10) else body
+                    }
+                    blocks += Block(Kind.HEADING, inline(stripped), 3); i++
                 }
-                fence.find(line) != null -> {
-                    val marker = fence.find(line)!!.groupValues[1]
-                    val code = mutableListOf<String>()
-                    index++
-                    while (index < lines.size && !closesFence(lines[index], marker)) code += lines[index++]
-                    if (index < lines.size) index++
+                fenceMatch != null -> {
+                    val marker = fenceMatch.groupValues[1]
+                    val code = mutableListOf<String>(); i++
+                    while (i < lines.size && !closesFence(lines[i], marker)) code += lines[i++]
+                    if (i < lines.size) i++
                     blocks += Block(Kind.CODE, Inline(code.joinToString("\n")))
                 }
-                index + 1 < lines.size && line.contains('|') && tableSeparator(lines[index + 1]) -> {
-                    val rows = mutableListOf(tableCells(line).map(::inline))
-                    index += 2
-                    while (index < lines.size && lines[index].isNotBlank() && lines[index].contains('|')) {
-                        rows += tableCells(lines[index++]).map(::inline)
-                    }
+                i + 1 < lines.size && line.contains('|') && tableSeparator(lines[i + 1]) -> {
+                    val rows = mutableListOf(tableCells(line).map(::inline)); i += 2
+                    while (i < lines.size && lines[i].isNotBlank() && lines[i].contains('|')) rows += tableCells(lines[i++]).map(::inline)
                     blocks += Block(Kind.TABLE, rows = rows)
                 }
-                heading.find(line) != null -> {
-                    val match = heading.find(line)!!
-                    blocks += Block(Kind.HEADING, inline(match.groupValues[2].replace(Regex("\\s+#+\\s*$"), "")),
-                        match.groupValues[1].length, centered)
-                    index++
+                headMatch != null -> {
+                    blocks += Block(Kind.HEADING, inline(headMatch.groupValues[2].replace(trailingHashes, "")), headMatch.groupValues[1].length, centered); i++
                 }
-                isRule(trimmed) -> { blocks += Block(Kind.RULE); index++ }
-                list.find(line) != null -> {
-                    val match = list.find(line)!!
-                    val marker = match.groupValues[2]
-                    var content = match.groupValues[3]
-                    val task = Regex("^\\[([ xX])]\\s+").find(content)
+                isRule(trimmed) -> { blocks += Block(Kind.RULE); i++ }
+                listMatch != null -> {
+                    val marker = listMatch.groupValues[2]
+                    var content = listMatch.groupValues[3]
+                    val task = taskPrefix.find(content)
                     val prefix = when {
                         task != null -> if (task.groupValues[1].equals("x", true)) "☑ " else "☐ "
                         marker.first().isDigit() -> marker.trimEnd(')', '.') + ". "
                         else -> "• "
                     }
                     if (task != null) content = content.drop(task.value.length)
-                    blocks += Block(Kind.LIST, inline(prefix + content), match.groupValues[1].length / 2)
-                    index++
+                    blocks += Block(Kind.LIST, inline(prefix + content), listMatch.groupValues[1].length / 2); i++
                 }
                 trimmed.startsWith('>') -> {
                     val quote = mutableListOf<String>()
-                    while (index < lines.size && lines[index].trimStart().startsWith('>')) {
-                        quote += lines[index++].trimStart().drop(1).trimStart()
+                    while (i < lines.size && lines[i].trimStart().startsWith('>')) quote += lines[i++].trimStart().drop(1).trimStart()
+                    alertMarker.matchEntire(quote.first())?.groupValues?.get(1)?.let { alert ->
+                        quote[0] = "**${if (alert == "TIP") "💡" else "ℹ"} $alert**"
                     }
-                    val alert = alertMarker.matchEntire(quote.first())?.groupValues?.get(1)
-                    if (alert != null) quote[0] = "**${if (alert == "TIP") "💡" else "ℹ"} $alert**"
                     blocks += Block(Kind.QUOTE, inline(quote.joinToString("\n")))
                 }
                 else -> {
-                    val paragraph = mutableListOf(line)
-                    index++
-                    while (index < lines.size && lines[index].isNotBlank() && !startsBlock(lines, index)) {
-                        paragraph += lines[index++]
-                    }
-                    blocks += Block(Kind.PARAGRAPH, inline(paragraph.joinToString("\n")), centered = centered)
+                    val para = mutableListOf(line); i++
+                    while (i < lines.size && lines[i].isNotBlank() && !startsBlock(lines, i)) para += lines[i++]
+                    blocks += Block(Kind.PARAGRAPH, inline(para.joinToString("\n")), centered = centered)
                 }
             }
         }
@@ -98,160 +99,115 @@ internal object ReleaseNotesMarkdown {
 
     private fun parseInline(source: String, depth: Int): Inline {
         if (depth >= 12) return Inline(source)
-        val output = StringBuilder()
+        val out = StringBuilder()
         val ranges = mutableListOf<Range>()
-        fun append(value: Inline) {
-            val offset = output.length
-            output.append(value.text)
-            ranges += value.ranges.map { it.copy(start = it.start + offset, end = it.end + offset) }
+        fun append(v: Inline) {
+            val off = out.length; out.append(v.text)
+            ranges += v.ranges.map { it.copy(start = it.start + off, end = it.end + off) }
         }
-        // Recursive children carry their own ranges, so links can contain code or emphasis.
-        fun child(value: String) = parseInline(value, depth + 1)
-        var index = 0
-        while (index < source.length) {
-            if (source[index] == '\\' && source.getOrNull(index + 1) in escapable) {
-                output.append(source[index + 1]); index += 2; continue
-            }
-            var codeLength = 0
-            while (source.getOrNull(index + codeLength) == '`') codeLength++
-            if (codeLength > 0) {
-                val marker = "`".repeat(codeLength)
-                val end = source.indexOf(marker, index + codeLength)
+        var i = 0
+        while (i < source.length) {
+            if (source[i] == '\\' && source.getOrNull(i + 1) in escapable) { out.append(source[i + 1]); i += 2; continue }
+            var ticks = 0
+            while (source.getOrNull(i + ticks) == '`') ticks++
+            if (ticks > 0) {
+                val m = "`".repeat(ticks); val end = source.indexOf(m, i + ticks)
                 if (end >= 0) {
-                    val start = output.length
-                    output.append(source.substring(index + codeLength, end))
-                    ranges += Range(start, output.length, Style.CODE)
-                    index = end + codeLength; continue
+                    val s = out.length; out.append(source, i + ticks, end); ranges += Range(s, out.length, Style.CODE); i = end + ticks; continue
                 }
-                output.append(marker)
-                index += codeLength; continue
+                out.append(m); i += ticks; continue
             }
-            val image = source.startsWith("![", index)
-            if (source[index] == '[' || image) {
-                val labelStart = index + if (image) 2 else 1
-                val labelEnd = source.indexOf("](", labelStart)
-                val urlEnd = if (labelEnd >= 0) linkEnd(source, labelEnd + 2) else -1
-                if (urlEnd >= 0) {
-                    val start = output.length
-                    append(child(source.substring(labelStart, labelEnd)))
-                    val destination = safeLink(source.substring(labelEnd + 2, urlEnd))
-                    if (destination != null && !image) ranges += Range(start, output.length, Style.LINK, destination)
-                    index = urlEnd + 1; continue
+            val img = source.startsWith("![", i)
+            if (source[i] == '[' || img) {
+                val ls = i + if (img) 2 else 1
+                val le = source.indexOf("](", ls)
+                val ue = if (le >= 0) linkEnd(source, le + 2) else -1
+                if (ue >= 0) {
+                    val s = out.length; append(parseInline(source.substring(ls, le), depth + 1))
+                    safeLink(source.substring(le + 2, ue))?.takeIf { !img }?.let { ranges += Range(s, out.length, Style.LINK, it) }
+                    i = ue + 1; continue
                 }
             }
-            val marker = emphasisMarkers.firstOrNull { source.startsWith(it, index) &&
-                !(it == "_" && source.getOrNull(index - 1)?.isLetterOrDigit() == true) }
-            if (marker != null) {
-                val end = emphasisEnd(source, marker, index + marker.length)
-                if (end > index + marker.length && !source[index + marker.length].isWhitespace()) {
-                    val start = output.length
-                    append(child(source.substring(index + marker.length, end)))
-                    ranges += Range(start, output.length, when (marker) {
-                        "***", "___", "**", "__" -> Style.BOLD
-                        "~~" -> Style.STRIKE
-                        else -> Style.ITALIC
-                    })
-                    if (marker.length == 3) ranges += Range(start, output.length, Style.ITALIC)
-                    index = end + marker.length; continue
+            val em = emphasisMarkers.firstOrNull { source.startsWith(it, i) && !(it == "_" && source.getOrNull(i - 1)?.isLetterOrDigit() == true) }
+            if (em != null) {
+                val end = emphasisEnd(source, em, i + em.length)
+                if (end > i + em.length && !source[i + em.length].isWhitespace()) {
+                    val s = out.length; append(parseInline(source.substring(i + em.length, end), depth + 1))
+                    ranges += Range(s, out.length, when (em) { "***", "___", "**", "__" -> Style.BOLD; "~~" -> Style.STRIKE; else -> Style.ITALIC })
+                    if (em.length == 3) ranges += Range(s, out.length, Style.ITALIC)
+                    i = end + em.length; continue
                 }
             }
-            if (source[index] == '<') {
-                val end = source.indexOf('>', index + 1)
+            if (source[i] == '<') {
+                val end = source.indexOf('>', i + 1)
                 if (end >= 0) {
-                    val tag = source.substring(index + 1, end)
-                    val destination = safeLink(tag)
-                    if (destination != null) {
-                        val start = output.length; output.append(tag)
-                        ranges += Range(start, output.length, Style.LINK, destination)
-                        index = end + 1; continue
+                    val tag = source.substring(i + 1, end)
+                    safeLink(tag)?.let { dest ->
+                        val s = out.length; out.append(tag); ranges += Range(s, out.length, Style.LINK, dest); i = end + 1; continue
                     }
                     if (tag.lowercase() in setOf("sub", "/sub", "br", "br/", "br /")) {
-                        if (tag.startsWith("br", true)) output.append('\n')
-                        index = end + 1; continue
+                        if (tag.startsWith("br", true)) out.append('\n'); i = end + 1; continue
                     }
                 }
             }
-            output.append(source[index++])
+            out.append(source[i++])
         }
-        return Inline(output.toString(), ranges.filter { it.end > it.start })
+        return Inline(out.toString(), ranges.filter { it.end > it.start })
     }
 
     internal fun safeLink(value: String): String? {
         val candidate = value.trim().removeSurrounding("<", ">")
         return runCatching {
             val uri = URI(candidate)
-            candidate.takeIf { uri.scheme?.lowercase() in setOf("https", "http") &&
-                !uri.host.isNullOrBlank() && uri.rawUserInfo == null }
+            candidate.takeIf { uri.scheme?.lowercase() in setOf("https", "http") && !uri.host.isNullOrBlank() && uri.rawUserInfo == null }
         }.getOrNull()
     }
 
     private fun linkEnd(value: String, start: Int): Int {
-        var depth = 0
-        var escaped = false
-        for (index in start until value.length) {
-            val character = value[index]
-            if (!escaped) when (character) {
-                '(' -> depth++
-                ')' -> if (depth == 0) return index else depth--
-            }
-            escaped = !escaped && character == '\\'
+        var depth = 0; var escaped = false
+        for (i in start until value.length) {
+            val c = value[i]
+            if (!escaped) when (c) { '(' -> depth++; ')' -> if (depth == 0) return i else depth-- }
+            escaped = !escaped && c == '\\'
         }
         return -1
     }
 
     private fun emphasisEnd(value: String, marker: String, start: Int): Int {
-        var index = start
-        while (index < value.length) {
-            if (value[index] == '\\') { index += 2; continue }
-            if (value[index] != marker.first()) { index++; continue }
+        var i = start
+        while (i < value.length) {
+            if (value[i] == '\\') { i += 2; continue }
+            if (value[i] != marker.first()) { i++; continue }
             var count = 1
-            while (value.getOrNull(index + count) == marker.first()) count++
-            val end = index + count - marker.length
-            val inWord = marker.first() == '_' && value.getOrNull(index - 1)?.isLetterOrDigit() == true &&
-                value.getOrNull(index + count)?.isLetterOrDigit() == true
-            if (count >= marker.length && !(marker.length == 1 && count == 2) && !inWord &&
-                value.getOrNull(end - 1)?.isWhitespace() == false) return end
-            index += count
+            while (value.getOrNull(i + count) == marker.first()) count++
+            val end = i + count - marker.length
+            val inWord = marker.first() == '_' && value.getOrNull(i - 1)?.isLetterOrDigit() == true && value.getOrNull(i + count)?.isLetterOrDigit() == true
+            if (count >= marker.length && !(marker.length == 1 && count == 2) && !inWord && value.getOrNull(end - 1)?.isWhitespace() == false) return end
+            i += count
         }
         return -1
     }
 
     private fun tableCells(line: String): List<String> {
-        val cells = mutableListOf<String>()
-        val cell = StringBuilder()
-        var code = false
-        var escaped = false
-        line.trim().removePrefix("|").removeSuffix("|").forEach { character ->
-            if (character == '`' && !escaped) code = !code
-            if (character == '|' && !code && !escaped) { cells += cell.toString().trim(); cell.clear() }
-            else cell.append(character)
-            escaped = !escaped && character == '\\'
+        val cells = mutableListOf<String>(); val cell = StringBuilder(); var code = false; var esc = false
+        line.trim().removePrefix("|").removeSuffix("|").forEach { c ->
+            if (c == '`' && !esc) code = !code
+            if (c == '|' && !code && !esc) { cells += cell.toString().trim(); cell.clear() } else cell.append(c)
+            esc = !esc && c == '\\'
         }
-        cells += cell.toString().trim()
-        return cells
+        return cells.also { it += cell.toString().trim() }
     }
 
-    private fun tableSeparator(line: String) = tableCells(line).let { cells ->
-        cells.size >= 2 && cells.all { it.matches(Regex(":?-{3,}:?")) }
-    }
-    private fun closesFence(line: String, marker: String): Boolean {
-        val value = line.trim()
-        return value.length >= marker.length && value.all { it == marker.first() }
-    }
-    private fun startsBlock(lines: List<String>, index: Int): Boolean {
-        val line = lines[index]
+    private fun tableSeparator(line: String) = tableCells(line).let { it.size >= 2 && it.all(tableDash::matches) }
+    private fun closesFence(line: String, marker: String) = line.trim().let { it.length >= marker.length && it.all { c -> c == marker.first() } }
+    private fun startsBlock(lines: List<String>, idx: Int): Boolean {
+        val line = lines[idx]
         return heading.containsMatchIn(line) || list.containsMatchIn(line) || fence.containsMatchIn(line) ||
             isRule(line.trim()) || line.trimStart().startsWith('>') || line.trimStart().startsWith('<') ||
-            (index + 1 < lines.size && line.contains('|') && tableSeparator(lines[index + 1]))
+            (idx + 1 < lines.size && line.contains('|') && tableSeparator(lines[idx + 1]))
     }
-    private val escapable = "\\`*_{}[]()#+-.!|>~".toSet()
-    private val emphasisMarkers = listOf("***", "___", "**", "__", "~~", "*", "_")
-    private val fence = Regex("^ {0,3}(`{3,}|~{3,})")
-    private val heading = Regex("^ {0,3}(#{1,6})\\s+(.+)$")
-    private val list = Regex("^(\\s*)([-+*]|\\d+[.)])\\s+(.+)$")
-    private val alertMarker = Regex("\\[!(NOTE|TIP|IMPORTANT|WARNING|CAUTION)]")
     private fun isRule(value: String): Boolean {
-        val marker = value.firstOrNull() ?: return false
-        return marker in "-*_" && value.count { it == marker } >= 3 && value.all { it == marker || it.isWhitespace() }
+        val m = value.firstOrNull() ?: return false
+        return m in "-*_" && value.count { it == m } >= 3 && value.all { it == m || it.isWhitespace() }
     }
 }

@@ -22,6 +22,9 @@ import io.github.jichuo1.meguviz.hook.backend.libxposed102.LibXposed102ReloadSes
 import io.github.jichuo1.meguviz.hook.core.BoundedDiagnosticsSink
 import io.github.jichuo1.meguviz.hook.core.HookEnvironment
 import io.github.jichuo1.meguviz.hook.core.spi.HookBackend
+import io.github.jichuo1.meguviz.hook.dsl.HookSpecDsl
+import io.github.jichuo1.meguviz.hook.dsl.hook
+import io.github.jichuo1.meguviz.hook.dsl.member
 import io.github.jichuo1.meguviz.hook.ref.MeguvizRefMemberResolver
 import io.github.libxposed.api.XposedInterface
 import io.github.libxposed.api.XposedModule
@@ -32,60 +35,39 @@ import java.lang.reflect.Method
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicLong
 
-/**
- * 统一封装 MeguvizHook 1.2.0 (`HookEnvironment` + `MeguvizRefMemberResolver` +
- * `BoundedDiagnosticsSink` + API 101/102 双后端 + API 102 `LibXposed102ReloadSession`)。
- *
- * - Method 常量覆写走 `HookSpec.replaceConstant(...)`，在 SDK 中自动落入 `FusedConstantDispatchChannel` / `ConstantDispatchChannel`；
- * - Method 常规拦截走 `HookEnvironment` (`ErrorPolicy.FRAMEWORK_PROTECTIVE`)；
- * - Constructor 拦截直接走 `module.hook(ctor)` (`ExceptionMode.PROTECTIVE`) 并由本运行时统一托管句柄，
- *   因为 MeguvizHook 的 `InvocationFrame.thisObject()` 对构造器返回 `null`，而业务需读取 `chain.thisObject`。
- */
-class MeguvizHookRuntime {
-    private val module: XposedModule?
-    private val backend: HookBackend
+/** 统一封装 MeguvizHook (`hook-dsl` + API 101/102 双后端 + `BoundedDiagnosticsSink` + API 102 热重载清理)。 */
+class MeguvizHookRuntime private constructor(
+    private val module: XposedModule?,
+    private val backend: HookBackend,
+    private val directInstaller: ((Constructor<*>, XposedInterface.Hooker) -> AutoCloseable)?,
+) {
     private val diagnosticsSink = BoundedDiagnosticsSink(64)
-    private val environment: HookEnvironment
-    private val directInstaller: ((Constructor<*>, XposedInterface.Hooker) -> AutoCloseable)?
+    private val environment = HookEnvironment.create(backend, MeguvizRefMemberResolver(), diagnosticsSink)
     private val lock = Any()
     private val registrations = HashMap<HookId, HookRegistration>()
     private val directHandles = LinkedHashMap<HookId, AutoCloseable>()
     private var idSeq = 0L
 
-    constructor(module: XposedModule, processName: String, classLoader: ClassLoader) {
-        this.module = module
-        val epoch = codeEpoch.get()
-        this.backend = if (module.apiVersion >= XposedInterface.API_102) {
-            LibXposed102Backend(module, LibXposed102Context(processName, classLoader, epoch))
+    constructor(module: XposedModule, processName: String, classLoader: ClassLoader) : this(
+        module = module,
+        backend = if (module.apiVersion >= XposedInterface.API_102) {
+            LibXposed102Backend(module, LibXposed102Context(processName, classLoader, codeEpoch.get()))
         } else {
-            LibXposed101Backend(module, LibXposed101Context(processName, classLoader, epoch))
-        }
-        this.environment = HookEnvironment.create(
-            backend,
-            MeguvizRefMemberResolver(),
-            diagnosticsSink,
-        )
-        this.directInstaller = null
-    }
+            LibXposed101Backend(module, LibXposed101Context(processName, classLoader, codeEpoch.get()))
+        },
+        directInstaller = null,
+    )
 
-    /** 供 JVM 单测使用 `FakeBackend` 测试调度、常量通道与替换行为 */
     internal constructor(
         backend: HookBackend,
         directInstaller: ((Constructor<*>, XposedInterface.Hooker) -> AutoCloseable)? = null,
-    ) {
-        this.module = null
-        this.backend = backend
-        this.environment = HookEnvironment.create(
-            backend,
-            MeguvizRefMemberResolver(),
-            diagnosticsSink,
-        )
-        this.directInstaller = directInstaller
-    }
+    ) : this(null, backend, directInstaller)
 
     val backendId: String get() = backend.id()
 
-    /** 返回来自 `BoundedDiagnosticsSink` 的诊断摘要；无事件时返回空串。 */
+    private val defaultErrorPolicy: ErrorPolicy
+        get() = if (module != null) ErrorPolicy.FRAMEWORK_PROTECTIVE else ErrorPolicy.PROPAGATE
+
     fun diagnosticsSummary(): String {
         val events = diagnosticsSink.events()
         val dropped = diagnosticsSink.droppedCount()
@@ -93,54 +75,49 @@ class MeguvizHookRuntime {
         return buildString {
             append("diagEvents=").append(events.size)
             if (dropped > 0L) append(", diagDropped=").append(dropped)
-            val last = events.lastOrNull()
-            if (last != null) {
+            events.lastOrNull()?.let { last ->
                 append(", last=").append(last.kind()).append(':').append(last.id().value())
                 last.message()?.takeIf { it.isNotBlank() }?.let { append(" (").append(it).append(')') }
             }
         }
     }
 
-    /** 安装零拷贝常量返回 Hook，走 MeguvizHook FusedConstantDispatchChannel / ConstantDispatchChannel */
     fun installConstant(id: String, method: Method, constantValue: Any?): AutoCloseable {
         val hookId = nextHookId(id, method)
         val spec = HookSpec.Builder(hookId, HookOwner.of(OWNER), TargetSpec.ofMember(method))
-            .errorPolicy(if (module != null) ErrorPolicy.FRAMEWORK_PROTECTIVE else ErrorPolicy.PROPAGATE)
+            .errorPolicy(defaultErrorPolicy)
             .replaceConstant(constantValue)
             .build()
         return installSpec(hookId, spec)
     }
 
-    /** 安装单阶段 Before Hook（支持可变入参与提前短路返回值），避免 AROUND 帧分配。 */
+    private fun installDsl(id: String, method: Method, configure: HookSpecDsl.() -> Unit): AutoCloseable {
+        val hookId = nextHookId(id, method)
+        val spec = hook(hookId.value(), OWNER, member(method)) {
+            errorPolicy(defaultErrorPolicy)
+            configure()
+        }
+        return installSpec(hookId, spec)
+    }
+
     fun installBefore(
         id: String,
         method: Method,
         access: ParameterAccess = ParameterAccess.MUTABLE_ARGS,
         callback: BeforeCallback,
-    ): AutoCloseable {
-        val hookId = nextHookId(id, method)
-        val spec = HookSpec.Builder(hookId, HookOwner.of(OWNER), TargetSpec.ofMember(method))
-            .access(access)
-            .errorPolicy(if (module != null) ErrorPolicy.FRAMEWORK_PROTECTIVE else ErrorPolicy.PROPAGATE)
-            .before(callback)
-            .build()
-        return installSpec(hookId, spec)
+    ): AutoCloseable = installDsl(id, method) {
+        access(access)
+        before(callback)
     }
 
-    /** 安装单阶段 After Hook（默认使用零拷贝 `READ_ARGS_VIEW`），避免 AROUND 帧分配。 */
     fun installAfter(
         id: String,
         method: Method,
         access: ParameterAccess = ParameterAccess.READ_ARGS_VIEW,
         callback: AfterCallback,
-    ): AutoCloseable {
-        val hookId = nextHookId(id, method)
-        val spec = HookSpec.Builder(hookId, HookOwner.of(OWNER), TargetSpec.ofMember(method))
-            .access(access)
-            .errorPolicy(if (module != null) ErrorPolicy.FRAMEWORK_PROTECTIVE else ErrorPolicy.PROPAGATE)
-            .after(callback)
-            .build()
-        return installSpec(hookId, spec)
+    ): AutoCloseable = installDsl(id, method) {
+        access(access)
+        after(callback)
     }
 
     fun installMethod(
@@ -148,30 +125,23 @@ class MeguvizHookRuntime {
         method: Method,
         access: ParameterAccess = ParameterAccess.AROUND,
         callback: AroundCallback,
-    ): AutoCloseable {
-        val hookId = nextHookId(id, method)
-        val spec = HookSpec.Builder(hookId, HookOwner.of(OWNER), TargetSpec.ofMember(method))
-            .access(access)
-            .errorPolicy(if (module != null) ErrorPolicy.FRAMEWORK_PROTECTIVE else ErrorPolicy.PROPAGATE)
-            .around(callback)
-            .build()
-        return installSpec(hookId, spec)
+    ): AutoCloseable = installDsl(id, method) {
+        access(access)
+        around(callback)
     }
 
     private fun installSpec(hookId: HookId, spec: HookSpec): AutoCloseable {
         val registration = synchronized(lock) {
-            val receipt = if (hookId in registrations) environment.replace(spec) else environment.install(spec)
+            val receipt = environment.install(spec)
             check(receipt.isInstalled) {
                 "MeguvizHook install failed for ${hookId.value()}: ${receipt.status()} (${receipt.message()})"
             }
-            val reg = checkNotNull(receipt.registration() ?: registrations[hookId])
-            registrations[hookId] = reg
-            reg
+            checkNotNull(receipt.registration() ?: registrations[hookId]).also { registrations[hookId] = it }
         }
         return AutoCloseable {
             synchronized(lock) {
                 registrations.remove(hookId)
-                runCatching { registration.close() }
+                try { registration.close() } catch (_: Throwable) {}
             }
         }
     }
@@ -179,13 +149,13 @@ class MeguvizHookRuntime {
     fun installConstructor(id: String, constructor: Constructor<*>, hooker: XposedInterface.Hooker): AutoCloseable {
         val hookId = nextHookId(id, constructor)
         val closeable = synchronized(lock) {
-            directHandles.remove(hookId)?.let { runCatching { it.close() } }
+            directHandles.remove(hookId)?.let { try { it.close() } catch (_: Throwable) {} }
             val created = when {
                 module != null -> {
                     val handle = module.hook(constructor)
                         .setExceptionMode(XposedInterface.ExceptionMode.PROTECTIVE)
                         .intercept(hooker)
-                    AutoCloseable { runCatching { handle.unhook() } }
+                    AutoCloseable { try { handle.unhook() } catch (_: Throwable) {} }
                 }
                 directInstaller != null -> directInstaller.invoke(constructor, hooker)
                 else -> throw IllegalStateException("No constructor hook installer available")
@@ -195,20 +165,18 @@ class MeguvizHookRuntime {
         }
         return AutoCloseable {
             synchronized(lock) {
-                if (directHandles[hookId] === closeable) {
-                    directHandles.remove(hookId)
-                }
-                runCatching { closeable.close() }
+                if (directHandles[hookId] === closeable) directHandles.remove(hookId)
+                try { closeable.close() } catch (_: Throwable) {}
             }
         }
     }
 
     fun close() {
         synchronized(lock) {
-            directHandles.values.forEach { runCatching { it.close() } }
+            directHandles.values.forEach { try { it.close() } catch (_: Throwable) {} }
             directHandles.clear()
             registrations.clear()
-            runCatching { environment.close() }
+            try { environment.close() } catch (_: Throwable) {}
         }
     }
 
@@ -216,19 +184,11 @@ class MeguvizHookRuntime {
         val seq = synchronized(lock) { ++idSeq }
         val suffix = ":$seq"
         val rawPrefix = "$base:${target.declaringClass.name}.${target.name}"
-        val maxPrefix = (MAX_HOOK_ID_LENGTH - suffix.length).coerceAtLeast(1)
-        val normalized = buildString(minOf(rawPrefix.length, maxPrefix) + suffix.length) {
-            for (i in 0 until minOf(rawPrefix.length, maxPrefix)) {
+        val limit = minOf(rawPrefix.length, (MAX_HOOK_ID_LENGTH - suffix.length).coerceAtLeast(1))
+        val normalized = buildString(limit + suffix.length) {
+            for (i in 0 until limit) {
                 val ch = rawPrefix[i]
-                val allowed = ch in 'a'..'z' ||
-                    ch in 'A'..'Z' ||
-                    ch in '0'..'9' ||
-                    ch == '.' ||
-                    ch == '_' ||
-                    ch == '-' ||
-                    ch == ':' ||
-                    ch == '/'
-                append(if (allowed) ch else '_')
+                append(if (ch.isLetterOrDigit() || ch in "._-:/") ch else '_')
             }
             append(suffix)
         }
@@ -236,25 +196,28 @@ class MeguvizHookRuntime {
     }
 
     companion object {
+        private data class RuntimeKey(val module: XposedModule, val processName: String, val classLoader: ClassLoader)
+
         private const val OWNER = "ssa"
         private const val MAX_HOOK_ID_LENGTH = 128
         private val codeEpoch = AtomicLong(1L)
-        private val runtimes = ConcurrentHashMap<XposedModule, MeguvizHookRuntime>()
+        private val runtimes = ConcurrentHashMap<RuntimeKey, MeguvizHookRuntime>()
 
         fun getOrCreate(module: XposedModule, processName: String, classLoader: ClassLoader): MeguvizHookRuntime =
-            runtimes.computeIfAbsent(module) { MeguvizHookRuntime(module, processName, classLoader) }
+            runtimes.computeIfAbsent(RuntimeKey(module, processName, classLoader)) {
+                MeguvizHookRuntime(module, processName, classLoader)
+            }
 
         fun prepareGenerationReset() {
             codeEpoch.incrementAndGet()
+            val snapshot = runtimes.values.toList()
+            runtimes.clear()
+            snapshot.forEach { try { it.close() } catch (_: Throwable) {} }
             ReflectCache.clear()
             SplashBitmapInfoFactory.clear()
             clearMemberLookupCache()
         }
 
-        /**
-         * API 102 热重载后清理旧代句柄：通过 [LibXposed102ReloadSession] 接管并释放未采用句柄，
-         * 相比直接遍历 unhook 能保留 102 重载会话状态与异常隔离。
-         */
         fun cleanupReloadedHandles(
             module: XposedModule,
             processName: String,
@@ -263,15 +226,14 @@ class MeguvizHookRuntime {
         ) {
             prepareGenerationReset()
             if (module.apiVersion < XposedInterface.API_102) return
-            val tempContext = LibXposed102Context(processName, classLoader, codeEpoch.get())
-            val tempBackend = LibXposed102Backend(module, tempContext)
+            val tempBackend = LibXposed102Backend(module, LibXposed102Context(processName, classLoader, codeEpoch.get()))
             runCatching {
                 LibXposed102ReloadSession(tempBackend, param).use { session ->
                     XMLog.i { "[Reload] releasing ${session.oldHandles().size} old hook handles via LibXposed102ReloadSession" }
                 }
             }.onFailure { e ->
                 XMLog.w { "[Reload] LibXposed102ReloadSession fallback unhook: ${e.message}" }
-                param.oldHookHandles.forEach { runCatching { it.unhook() } }
+                param.oldHookHandles.forEach { try { it.unhook() } catch (_: Throwable) {} }
             }
         }
     }

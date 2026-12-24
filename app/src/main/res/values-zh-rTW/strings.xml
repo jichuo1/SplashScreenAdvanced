@@ -77,7 +77,7 @@
     <string name="add_icon_blur_bg">為縮小的圖示新增模糊背景</string>
     <string name="replace_icon_tips">開啟此選項後，Splash Screen 的圖示可以跟隨主題設定。多數主題圖示解析度較低，經過放大後圖示會比較模糊。</string>
     <string name="icon_enhance">圖示畫質增強</string>
-    <string name="icon_enhance_tips">按最終顯示尺寸重新柵格化圖示，並對點陣圖圖示做高品質重取樣，消除系統預設放大造成的模糊與鋸齒。檔位越高銳化越強，耗時也略有增加。</string>
+    <string name="icon_enhance_tips">按最終顯示尺寸重取樣並執行邊緣定向抗鋸齒與自適應銳化，向量與分層圖示在高檔位啟用 2× 超取樣抗鋸齒（SSAA），消除系統預設放大造成的模糊與鋸齒。標準檔輕量自然，高品質檔顯著平滑邊緣並銳化輪廓，極致檔對低解析度點陣圖執行雙階段邊緣重建。</string>
     <string name="icon_enhance_off">關閉</string>
     <string name="icon_enhance_standard">標準</string>
     <string name="icon_enhance_high">高品質</string>

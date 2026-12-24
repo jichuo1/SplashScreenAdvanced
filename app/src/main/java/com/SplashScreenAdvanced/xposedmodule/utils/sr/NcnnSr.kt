@@ -80,4 +80,13 @@ internal object NcnnSr {
             null
         }
     }
+
+    /** 扫描结束释放 ncnn 模型与 Vulkan 资源，降低 Android 18+ cgroup v2 后台常驻内存占用，并允许下次扫描重试。 */
+    @Synchronized
+    fun release() {
+        if (state > 0) {
+            try { nativeRelease() } catch (_: Throwable) {}
+        }
+        state = 0
+    }
 }

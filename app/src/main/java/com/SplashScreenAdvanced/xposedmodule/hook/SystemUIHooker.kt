@@ -35,9 +35,7 @@ import com.SplashScreenAdvanced.xposedmodule.utils.XMLog
 import io.github.libxposed.api.XposedModule
 import java.lang.reflect.Executable
 
-/**
- * SystemUI 进程内的 Hook 入口
- */
+/** SystemUI 进程内 Hook 入口（支持 Android 12–18 弹性方法签名回退与 API 102 热重载）。 */
 object SystemUIHooker {
 
     lateinit var module: XposedModule
@@ -46,35 +44,39 @@ object SystemUIHooker {
     private val initLock = Any()
     private val bootstrap = SystemUIBootstrapState()
     private var attachHook: HookManager? = null
+    @Volatile private var handlersLoaded = false
 
     val classLoaderOrNull: ClassLoader?
         get() = bootstrap.classLoader ?: appContext?.classLoader ?: appContext?.javaClass?.classLoader
 
     val classLoader: ClassLoader
-        get() = classLoaderOrNull
-            ?: throw IllegalStateException("SystemUIHooker.classLoader has not been initialized")
+        get() = classLoaderOrNull ?: throw IllegalStateException("SystemUIHooker.classLoader has not been initialized")
 
     lateinit var runtime: MeguvizHookRuntime
         private set
 
-    /** 宿主（SystemUI）Application 的 Context */
     @Volatile
     var appContext: Context? = null
         private set
 
-    /** 当前用户 ID */
     val appUserId: Int = android.os.Process.myUid() / 100000
 
     object Members {
         private val registry = mutableListOf<HookManager>()
-
         internal val allHooks: List<HookManager> get() = registry
 
-        private fun registered(
-            name: String,
-            createCondition: Boolean = true,
-            block: () -> Executable?,
-        ): HookManager = HookManager(createCondition, name, block).also { registry += it }
+        private fun registered(name: String, createCondition: Boolean = true, block: () -> Executable?): HookManager =
+            HookManager(createCondition, name, block).also { registry += it }
+
+        private fun Class<*>?.findMethodExactOrMinArgs(methodName: String, exactCount: Int) =
+            this?.findMethod { name = methodName; parameterCount = exactCount }
+                ?: this?.findMethod { name = methodName; parameterCount { it >= exactCount } }
+
+        private fun innerCandidates(defaultFqn: String, outerName: String?, vararg suffixes: String): Array<String> =
+            buildList {
+                add(defaultFqn)
+                if (outerName != null) suffixes.forEach { add("$outerName$$it") }
+            }.toTypedArray()
 
         private val splashscreenContentDrawerClass by lazy {
             HostDexLookup.findClass(
@@ -83,27 +85,25 @@ object SystemUIHooker {
             )
         }
 
-        /** A15+ 为 StartingWindowViewBuilder, A14 为 SplashViewBuilder */
         private val startingWindowViewBuilderClass by lazy {
-            val outerName = splashscreenContentDrawerClass?.name
+            val outer = splashscreenContentDrawerClass?.name
             HostDexLookup.findClass(
                 $$"com.android.wm.shell.startingsurface.SplashscreenContentDrawer$StartingWindowViewBuilder",
                 $$"com.android.wm.shell.startingsurface.SplashscreenContentDrawer$SplashViewBuilder",
-                *(outerName?.let {
-                    arrayOf(
-                        "$it\$StartingWindowViewBuilder",
-                        "$it\$SplashViewBuilder",
-                    )
-                } ?: emptyArray()),
-                query = DexHostQueries.startingWindowViewBuilder(outerName),
+                *(outer?.let { arrayOf("$it\$StartingWindowViewBuilder", "$it\$SplashViewBuilder") } ?: emptyArray()),
+                query = DexHostQueries.startingWindowViewBuilder(outer),
+            )
+        }
+
+        private val immobileIconDrawableClass by lazy {
+            HostDexLookup.findClass(
+                $$"com.android.wm.shell.startingsurface.SplashscreenIconDrawableFactory$ImmobileIconDrawable",
+                query = DexHostQueries.immobileIconDrawable,
             )
         }
 
         internal val highResIconProviderClass by lazy {
-            SplashIconFactoryResolver.resolveHighResIconProvider(
-                drawerClass = splashscreenContentDrawerClass,
-                classLoader = classLoader,
-            )
+            SplashIconFactoryResolver.resolveHighResIconProvider(splashscreenContentDrawerClass, classLoader)
         }
 
         internal val iconProviderClass by lazy {
@@ -112,9 +112,7 @@ object SystemUIHooker {
                 highResIconProviderClass = highResIconProviderClass,
                 classLoader = classLoader,
                 isHyperOS = isHyperOS,
-                dexFallback = {
-                    HostDexLookup.findClass(query = DexHostQueries.iconProvider)
-                },
+                dexFallback = { HostDexLookup.findClass(query = DexHostQueries.iconProvider) },
             )
         }
 
@@ -125,9 +123,7 @@ object SystemUIHooker {
                 iconProviderClass = iconProviderClass,
                 classLoader = classLoader,
                 isHyperOS = isHyperOS,
-                dexFallback = {
-                    HostDexLookup.findClass(query = DexHostQueries.baseIconFactory)
-                },
+                dexFallback = { HostDexLookup.findClass(query = DexHostQueries.baseIconFactory) },
             )
         }
 
@@ -142,327 +138,168 @@ object SystemUIHooker {
             splashscreenContentDrawerClass?.let { owner ->
                 owner.findMethod {
                     name = "makeSplashScreenContentView"
-                    parameters { types ->
-                        types.any {
-                            it == classOf<ActivityInfo>() || it.name.endsWith("StartingWindowInfo")
-                        }
-                    }
+                    parameters { types -> types.any { it == classOf<ActivityInfo>() || it.name.endsWith("StartingWindowInfo") } }
                 } ?: owner.findMethod { name = "makeSplashScreenContentView" }
             }
         }
-        val getWindowAttrs = registered("getWindowAttrs") {
-            splashscreenContentDrawerClass?.findMethod {
-                name = "getWindowAttrs"
-                parameterCount = 2
-            }
-        }
-        val getBGColorFromCache = registered("getBGColorFromCache") {
-            splashscreenContentDrawerClass?.findMethod {
-                name = "getBGColorFromCache"
-                parameterCount = 2
-            }
-        }
+        val getWindowAttrs = registered("getWindowAttrs") { splashscreenContentDrawerClass.findMethodExactOrMinArgs("getWindowAttrs", 2) }
+        val getBGColorFromCache = registered("getBGColorFromCache") { splashscreenContentDrawerClass.findMethodExactOrMinArgs("getBGColorFromCache", 2) }
         val startingWindowViewBuilderConstructor = registered("startingWindowViewBuilderConstructor") {
             startingWindowViewBuilderClass?.findConstructor { parameterCount { it >= 2 } }
         }
-        val createIconDrawable = registered("createIconDrawable") {
-            startingWindowViewBuilderClass?.findMethod { name = "createIconDrawable" }
-        }
+        val createIconDrawable = registered("createIconDrawable") { startingWindowViewBuilderClass?.findMethod { name = "createIconDrawable" } }
         val processAdaptiveIcon_StartingWindowViewBuilder = registered("processAdaptiveIcon_StartingWindowViewBuilder") {
             startingWindowViewBuilderClass?.let { owner ->
                 owner.findMethod {
-                    name = "processAdaptiveIcon"
-                    parameterCount = 1
-                    parameters { types -> Drawable::class.java.isAssignableFrom(types[0]) }
+                    name = "processAdaptiveIcon"; parameterCount = 1
+                    parameters { Drawable::class.java.isAssignableFrom(it[0]) }
                 } ?: owner.findMethod {
-                    name = "processAdaptiveIcon"
-                    parameterCount { it >= 1 }
+                    name = "processAdaptiveIcon"; parameterCount { it >= 1 }
                     parameters { types -> types.any { Drawable::class.java.isAssignableFrom(it) } }
                 }
             }
         }
-        val chooseStyle_SplashViewBuilder = registered("chooseStyle_SplashViewBuilder") {
-            startingWindowViewBuilderClass?.findMethod { name = "chooseStyle" }
-        }
-        val build_StartingWindowViewBuilder = registered("build_StartingWindowViewBuilder") {
-            startingWindowViewBuilderClass?.findMethod { name = "build" }
-        }
+        val chooseStyle_SplashViewBuilder = registered("chooseStyle_SplashViewBuilder") { startingWindowViewBuilderClass?.findMethod { name = "chooseStyle" } }
+        val build_StartingWindowViewBuilder = registered("build_StartingWindowViewBuilder") { startingWindowViewBuilderClass?.findMethod { name = "build" } }
         val canUseIcon_SplashscreenContentDrawer = registered("canUseIcon_SplashscreenContentDrawer") {
-            splashscreenContentDrawerClass?.findMethod {
-                name = "canUseIcon"
-                parameterCount = 1
-            }
+            splashscreenContentDrawerClass.findMethodExactOrMinArgs("canUseIcon", 1)
         }
-        val immobileIconDrawableConstructor = registered("immobileIconDrawableConstructor") {
-            HostDexLookup.findClass(
-                $$"com.android.wm.shell.startingsurface.SplashscreenIconDrawableFactory$ImmobileIconDrawable",
-                query = DexHostQueries.immobileIconDrawable,
-            )?.findConstructor()
-        }
+        val immobileIconDrawableConstructor = registered("immobileIconDrawableConstructor") { immobileIconDrawableClass?.findConstructor() }
         val preDrawIcon_ImmobileIconDrawable = registered("preDrawIcon_ImmobileIconDrawable") {
-            HostDexLookup.findClass(
-                $$"com.android.wm.shell.startingsurface.SplashscreenIconDrawableFactory$ImmobileIconDrawable",
-                query = DexHostQueries.immobileIconDrawable,
-            )?.findMethod {
-                name = "preDrawIcon"
-                parameterCount { it >= 2 }
-            }
+            immobileIconDrawableClass?.findMethod { name = "preDrawIcon"; parameterCount { it >= 2 } }
         }
         val iconColor_constructor = registered("iconColor_constructor") {
-            val outerName = splashscreenContentDrawerClass?.name
+            val outer = splashscreenContentDrawerClass?.name
             HostDexLookup.findClass(
-                $$"com.android.wm.shell.startingsurface.SplashscreenContentDrawer$ColorCache$IconColor",
-                *(outerName?.let { arrayOf("$it\$ColorCache\$IconColor") } ?: emptyArray()),
-                query = DexHostQueries.iconColor(outerName),
+                *innerCandidates($$"com.android.wm.shell.startingsurface.SplashscreenContentDrawer$ColorCache$IconColor", outer, "ColorCache\$IconColor"),
+                query = DexHostQueries.iconColor(outer),
             )?.findConstructor()
         }
         val getIcon_HighResIconProvider = registered("getIcon_HighResIconProvider", !isColorOS) {
             highResIconProviderClass?.let { owner ->
                 owner.findMethod {
-                    name = "getIcon"
-                    parameterCount = 3
-                    parameters { types ->
-                        (classOf<ActivityInfo>() in types || classOf<ComponentInfo>() in types) &&
-                            Integer.TYPE in types
-                    }
+                    name = "getIcon"; parameterCount = 3
+                    parameters { (classOf<ActivityInfo>() in it || classOf<ComponentInfo>() in it) && Integer.TYPE in it }
                 } ?: owner.findMethod {
-                    name = "getIcon"
-                    parameterCount { it in 1..3 }
-                    parameters { types ->
-                        classOf<ActivityInfo>() in types || classOf<ComponentInfo>() in types
-                    }
+                    name = "getIcon"; parameterCount { it in 1..3 }
+                    parameters { classOf<ActivityInfo>() in it || classOf<ComponentInfo>() in it }
                 }
             }
         }
         val getIcon_IconProvider = registered("getIcon_IconProvider", !isColorOS) {
             iconProviderClass?.let { owner ->
                 owner.findMethod {
-                    name = "getIcon"
-                    parameterCount = 2
-                    parameters { types ->
-                        Integer.TYPE in types &&
-                            (classOf<ActivityInfo>() in types || classOf<ComponentInfo>() in types)
-                    }
+                    name = "getIcon"; parameterCount = 2
+                    parameters { Integer.TYPE in it && (classOf<ActivityInfo>() in it || classOf<ComponentInfo>() in it) }
                 } ?: owner.findMethod {
-                    name = "getIcon"
-                    parameterCount = 2
-                    parameters { types -> Integer.TYPE in types }
+                    name = "getIcon"; parameterCount = 2; parameters { Integer.TYPE in it }
                 } ?: owner.findMethod {
-                    name = "getIcon"
-                    parameterCount = 1
-                    parameters { types ->
-                        classOf<ActivityInfo>() in types || classOf<ComponentInfo>() in types
-                    }
+                    name = "getIcon"; parameterCount = 1
+                    parameters { classOf<ActivityInfo>() in it || classOf<ComponentInfo>() in it }
                 } ?: owner.findMethod {
-                    name = "getIcon"
-                    parameterCount = 3
-                    parameters { types ->
-                        Integer.TYPE in types &&
-                            (classOf<PackageItemInfo>() in types || classOf<ApplicationInfo>() in types)
-                    }
+                    name = "getIcon"; parameterCount = 3
+                    parameters { Integer.TYPE in it && (classOf<PackageItemInfo>() in it || classOf<ApplicationInfo>() in it) }
                 }
             }
         }
         val createScaledBitmap_BaseIconFactory = registered("createScaledBitmap_BaseIconFactory") {
             baseIconFactoryClass?.let { owner ->
                 owner.findMethod {
-                    name = "createScaledBitmap"
-                    parameterCount = 2
-                    parameters { types ->
-                        Drawable::class.java.isAssignableFrom(types[0]) && types[1] == Integer.TYPE
-                    }
+                    name = "createScaledBitmap"; parameterCount = 2
+                    parameters { Drawable::class.java.isAssignableFrom(it[0]) && it[1] == Integer.TYPE }
                 } ?: owner.findMethod {
-                    name = "createScaledBitmap"
-                    parameterCount { it >= 1 }
-                    parameters { types -> Drawable::class.java.isAssignableFrom(types[0]) }
+                    name = "createScaledBitmap"; parameterCount { it >= 1 }
+                    parameters { Drawable::class.java.isAssignableFrom(it[0]) }
                 }
             }
         }
         val createBadgedIconBitmap_BaseIconFactory = registered("createBadgedIconBitmap_BaseIconFactory") {
             baseIconFactoryClass?.let { owner ->
-                owner.findMethod {
-                    name = "createBadgedIconBitmap"
-                    parameterCount = 2
-                    parameters { types -> Drawable::class.java.isAssignableFrom(types[0]) }
-                } ?: owner.findMethod {
-                    name = "createBadgedIconBitmap"
-                    parameterCount = 1
-                    parameters { types -> Drawable::class.java.isAssignableFrom(types[0]) }
-                }
+                owner.findMethod { name = "createBadgedIconBitmap"; parameterCount = 2; parameters { Drawable::class.java.isAssignableFrom(it[0]) } }
+                    ?: owner.findMethod { name = "createBadgedIconBitmap"; parameterCount = 1; parameters { Drawable::class.java.isAssignableFrom(it[0]) } }
             }
         }
         val wrapToAdaptiveIcon_BaseIconFactory = registered("wrapToAdaptiveIcon_BaseIconFactory") {
             baseIconFactoryClass?.let { owner ->
-                owner.findMethod {
-                    name = "wrapToAdaptiveIcon"
-                    parameterCount = 2
-                    parameters { types -> Drawable::class.java.isAssignableFrom(types[0]) }
-                } ?: owner.findMethod {
-                    name = "wrapToAdaptiveIcon"
-                    parameterCount = 1
-                    parameters { types -> Drawable::class.java.isAssignableFrom(types[0]) }
-                }
+                owner.findMethod { name = "wrapToAdaptiveIcon"; parameterCount = 2; parameters { Drawable::class.java.isAssignableFrom(it[0]) } }
+                    ?: owner.findMethod { name = "wrapToAdaptiveIcon"; parameterCount = 1; parameters { Drawable::class.java.isAssignableFrom(it[0]) } }
             }
         }
         val normalizeAndWrapToAdaptiveIcon = registered("normalizeAndWrapToAdaptiveIcon") {
             baseIconFactoryClass?.findMethod { name = "normalizeAndWrapToAdaptiveIcon" }
         }
         val createIconBitmap_BaseIconFactory = registered("createIconBitmap_BaseIconFactory") {
-            baseIconFactoryClass?.findMethod {
-                name = "createIconBitmap"
-                parameters(Drawable::class, Float::class, Int::class)
-            }
+            baseIconFactoryClass?.findMethod { name = "createIconBitmap"; parameters(Drawable::class, Float::class, Int::class) }
         }
         val build_SplashScreenViewBuilder = registered("build_SplashScreenViewBuilder") {
-            $$"android.window.SplashScreenView$Builder".toClassOrNull(loader = classLoader)?.findMethod {
-                name = "build"
-            }
+            $$"android.window.SplashScreenView$Builder".toClassOrNull(classLoader)?.findMethod { name = "build" }
         }
         val removeStartingWindow = registered("removeStartingWindow") {
-            HostDexLookup.findClass(
-                "com.android.wm.shell.ShellTaskOrganizer",
-                query = DexHostQueries.shellTaskOrganizer,
-            )?.findMethod {
-                name = "removeStartingWindow"
-            }
+            HostDexLookup.findClass("com.android.wm.shell.ShellTaskOrganizer", query = DexHostQueries.shellTaskOrganizer)
+                ?.findMethod { name = "removeStartingWindow" }
         }
-        val drawThemeBGColor = registered("drawThemeBGColor") {
-            splashscreenContentDrawerClass?.findMethod {
-                name = "drawThemeBGColor"
-                parameterCount = 2
-            }
-        }
+        val drawThemeBGColor = registered("drawThemeBGColor") { splashscreenContentDrawerClass.findMethodExactOrMinArgs("drawThemeBGColor", 2) }
         val estimateTaskBackgroundColor = registered("estimateTaskBackgroundColor") {
             sequenceOf(
                 "com.android.wm.shell.startingsurface.SplashscreenWindowCreator",
                 "com.android.wm.shell.startingsurface.AbsSplashWindowCreator",
-            ).firstNotNullOfOrNull { className ->
-                className.toClassOrNull(loader = classLoader)?.findMethod {
-                    name = "estimateTaskBackgroundColor"
-                    parameterCount = 1
-                }
-            } ?: HostDexLookup.findClass(
-                "estimateTaskBackgroundColor",
-                query = DexHostQueries.estimateTaskBackgroundColor,
-            )?.findMethod {
-                name = "estimateTaskBackgroundColor"
-                parameterCount = 1
-            }
+            ).firstNotNullOfOrNull { it.toClassOrNull(classLoader).findMethodExactOrMinArgs("estimateTaskBackgroundColor", 1) }
+                ?: HostDexLookup.findClass("estimateTaskBackgroundColor", query = DexHostQueries.estimateTaskBackgroundColor)
+                    .findMethodExactOrMinArgs("estimateTaskBackgroundColor", 1)
         }
         val getBackgroundColor_StartingSurface = registered("getBackgroundColor_StartingSurface") {
-            $$"com.android.wm.shell.startingsurface.StartingWindowController$StartingSurfaceImpl"
-                .toClassOrNull(loader = classLoader)?.findMethod {
-                    name = "getBackgroundColor"
-                    parameterCount = 1
-                } ?: HostDexLookup.findClass(
-                "startingSurfaceBgColor",
-                query = DexHostQueries.startingSurfaceBgColor,
-            )?.findMethod {
-                name = "getBackgroundColor"
-                parameterCount = 1
-            }
+            ($$"com.android.wm.shell.startingsurface.StartingWindowController$StartingSurfaceImpl".toClassOrNull(classLoader)
+                ?: HostDexLookup.findClass("startingSurfaceBgColor", query = DexHostQueries.startingSurfaceBgColor))
+                .findMethodExactOrMinArgs("getBackgroundColor", 1)
         }
         val canUseContext_PreloadData = registered("canUseContext_PreloadData") {
-            val outerName = splashscreenContentDrawerClass?.name
+            val outer = splashscreenContentDrawerClass?.name
             HostDexLookup.findClass(
-                $$"com.android.wm.shell.startingsurface.SplashscreenContentDrawer$PreloadData",
-                *(outerName?.let { arrayOf("$it\$PreloadData") } ?: emptyArray()),
-                query = DexHostQueries.preloadData(outerName),
-            )?.findMethod {
-                name = "canUseContext"
-                parameterCount = 2
-            }
+                *innerCandidates($$"com.android.wm.shell.startingsurface.SplashscreenContentDrawer$PreloadData", outer, "PreloadData"),
+                query = DexHostQueries.preloadData(outer),
+            ).findMethodExactOrMinArgs("canUseContext", 2)
         }
 
         // Xiaomi
-        val isMiuiHome_TaskSnapshotHelperImpl = registered(
-            "isMiuiHome_TaskSnapshotHelperImpl",
-            isHyperOS && HostDexLookup.findClass("android.app.TaskSnapshotHelperImpl") != null,
-        ) {
-            HostDexLookup.findClass("android.app.TaskSnapshotHelperImpl")?.findMethod {
-                name = "isMiuiHome"
-                parameters(String::class)
-            }
+        val isMiuiHome_TaskSnapshotHelperImpl = registered("isMiuiHome_TaskSnapshotHelperImpl", isHyperOS) {
+            HostDexLookup.findClass("android.app.TaskSnapshotHelperImpl")?.findMethod { name = "isMiuiHome"; parameters(String::class) }
         }
-        val updateForceDarkSplashScreen_ForceDarkHelperStubImpl = registered(
-            "updateForceDarkSplashScreen_ForceDarkHelperStubImpl",
-            isHyperOS,
-        ) {
-            $$"android.window.SplashScreenView$Builder".toClassOrNull(loader = classLoader)?.findMethod {
-                name = "isStaringWindowUnderNightMode"
-                emptyParameters()
-            } ?: "android.view.ForceDarkHelperStubImpl".toClassOrNull(loader = classLoader)?.findMethod {
-                name = "updateForceDarkSplashScreen"
-            }
+        val updateForceDarkSplashScreen_ForceDarkHelperStubImpl = registered("updateForceDarkSplashScreen_ForceDarkHelperStubImpl", isHyperOS) {
+            $$"android.window.SplashScreenView$Builder".toClassOrNull(classLoader)?.findMethod { name = "isStaringWindowUnderNightMode"; emptyParameters() }
+                ?: "android.view.ForceDarkHelperStubImpl".toClassOrNull(classLoader)?.findMethod { name = "updateForceDarkSplashScreen" }
         }
 
         // Oplus
-        val setContentViewBackground_OplusShellStartingWindowManager = registered(
-            "setContentViewBackground_OplusShellStartingWindowManager",
-            isColorOS,
-        ) {
+        val setContentViewBackground_OplusShellStartingWindowManager = registered("setContentViewBackground_OplusShellStartingWindowManager", isColorOS) {
             oplusStartingWindowManagerClass?.findMethod { name = "setContentViewBackground" }
         }
-        val getIconExt_OplusShellStartingWindowManager = registered(
-            "getIconExt_OplusShellStartingWindowManager",
-            isColorOS,
-        ) {
-            oplusStartingWindowManagerClass?.findMethod {
-                name = "getIconExt"
-                parameterCount { it >= 4 }
-            }
+        val getIconExt_OplusShellStartingWindowManager = registered("getIconExt_OplusShellStartingWindowManager", isColorOS) {
+            oplusStartingWindowManagerClass?.findMethod { name = "getIconExt"; parameterCount { it >= 4 } }
         }
-        val getWindowAttrsIfPresent_OplusShellStartingWindowManager = registered(
-            "getWindowAttrsIfPresent_OplusShellStartingWindowManager",
-            isColorOS,
-        ) {
+        val getWindowAttrsIfPresent_OplusShellStartingWindowManager = registered("getWindowAttrsIfPresent_OplusShellStartingWindowManager", isColorOS) {
             oplusStartingWindowManagerClass?.findMethod { name = "getWindowAttrsIfPresent" }
         }
     }
 
-    fun init(
-        module: XposedModule,
-        classLoader: ClassLoader?,
-        isFirstPackage: Boolean = true,
-        isPackageReady: Boolean = false,
-    ) {
+    fun init(module: XposedModule, classLoader: ClassLoader?, isFirstPackage: Boolean = true, isPackageReady: Boolean = false) {
         val stage = if (isPackageReady) "onPackageReady" else "onPackageLoaded"
         synchronized(initLock) {
-            val decision = bootstrap.onPackageEvent(
-                loader = classLoader,
-                isFirstPackage = isFirstPackage,
-                isPackageReady = isPackageReady,
-            )
+            val decision = bootstrap.onPackageEvent(classLoader, isFirstPackage, isPackageReady)
             if (decision.ignoredNullLoader && !decision.shouldArmAttach) {
-                XMLog.w {
-                    "[SystemUI] $stage: ignored null classLoader " +
-                        "(isFirstPackage=$isFirstPackage, attachArmed=${bootstrap.isAttachArmed}, " +
-                        "hasLoader=${bootstrap.classLoader != null})"
-                }
+                XMLog.w { "[SystemUI] $stage: ignored null classLoader (isFirstPackage=$isFirstPackage, attachArmed=${bootstrap.isAttachArmed}, hasLoader=${bootstrap.classLoader != null})" }
                 return
             }
-
             this.module = module
             if (!decision.shouldArmAttach) {
-                if (decision.classLoaderUpdated) {
-                    XMLog.i {
-                        "[SystemUI] $stage: updated classLoader (isFirstPackage=$isFirstPackage), " +
-                            "Application.attach already armed"
-                    }
-                }
+                if (decision.classLoaderUpdated) XMLog.i { "[SystemUI] $stage: updated classLoader (isFirstPackage=$isFirstPackage), Application.attach already armed" }
                 return
             }
 
             val runtimeLoader = decision.effectiveLoader ?: javaClass.classLoader ?: ClassLoader.getSystemClassLoader()
-            if (!::runtime.isInitialized) {
-                this.runtime = MeguvizHookRuntime.getOrCreate(module, Scope.SYSTEM_UI, runtimeLoader)
-            }
+            if (!::runtime.isInitialized) this.runtime = MeguvizHookRuntime.getOrCreate(module, Scope.SYSTEM_UI, runtimeLoader)
 
             val hook = HookManager(name = "Application.attach") {
-                "android.app.Application".toClass(loader = runtimeLoader).findMethod {
-                    name = "attach"
-                    parameters(Context::class)
-                }
+                "android.app.Application".toClass(runtimeLoader).findMethod { name = "attach"; parameters(Context::class) }
             }
             hook.addAfterHook({ true }) {
                 if (!hasResult) return@addAfterHook
@@ -472,27 +309,17 @@ object SystemUIHooker {
                 val capture = bootstrap.onApplicationCaptured(appLoader)
                 if (!capture.proceed) {
                     if (capture.missingClassLoader) {
-                        XMLog.e {
-                            "[SystemUI] captured Application ${application.javaClass.name}, " +
-                                "but classLoader is unavailable; aborting hook install"
-                        }
-                        synchronized(initLock) {
-                            if (attachHook === hook) attachHook = null
-                        }
-                        hook.unhook()
+                        XMLog.e { "[SystemUI] captured Application ${application.javaClass.name}, but classLoader is unavailable; aborting hook install" }
+                        releaseAttachHook(hook)
                     }
                     return@addAfterHook
                 }
-
                 appContext = application
                 XMLog.i { "[SystemUI] captured Application: ${application.javaClass.name}" }
                 try {
                     onHook(capture.effectiveLoader!!)
                 } finally {
-                    synchronized(initLock) {
-                        if (attachHook === hook) attachHook = null
-                    }
-                    hook.unhook()
+                    releaseAttachHook(hook)
                 }
             }.startHook(runtime)
 
@@ -500,13 +327,18 @@ object SystemUIHooker {
                 attachHook = hook
                 bootstrap.markAttachArmed()
             }
-            val attachStatus = when {
+            val status = when {
                 hook.isInstalled -> "resolved"
                 hook.member != null -> "FAILED"
                 else -> "UNRESOLVED"
             }
-            XMLog.i { "[SystemUI] init($stage, isFirstPackage=$isFirstPackage): Application.attach $attachStatus" }
+            XMLog.i { "[SystemUI] init($stage, isFirstPackage=$isFirstPackage): Application.attach $status" }
         }
+    }
+
+    private fun releaseAttachHook(hook: HookManager) {
+        synchronized(initLock) { if (attachHook === hook) attachHook = null }
+        hook.unhook()
     }
 
     fun reHook(module: XposedModule, classLoader: ClassLoader?, appContext: Context?) {
@@ -517,8 +349,7 @@ object SystemUIHooker {
         }
         val effectiveLoader = synchronized(initLock) {
             val appLoader = runCatching { application.classLoader }.getOrNull() ?: application.javaClass.classLoader
-            val resolved = bootstrap.onReHook(classLoader, appLoader)
-            if (resolved == null) {
+            val resolved = bootstrap.onReHook(classLoader, appLoader) ?: run {
                 XMLog.w { "[SystemUI] reHook: no usable classLoader" }
                 return
             }
@@ -531,39 +362,32 @@ object SystemUIHooker {
     }
 
     private fun onHook(effectiveLoader: ClassLoader) {
-        HostDexLookup.attach(
-            classLoader = effectiveLoader,
-            cacheDir = appContext?.cacheDir,
-            apkPath = appContext?.applicationInfo?.sourceDir,
-            context = appContext,
-        )
+        HostDexLookup.attach(effectiveLoader, appContext?.cacheDir, appContext?.applicationInfo?.sourceDir, appContext)
         try {
-            withMemberLookupBatch(effectiveLoader) {
-                installHooks()
-            }
+            withMemberLookupBatch(effectiveLoader) { installHooks() }
         } finally {
             HostDexLookup.closeBridge()
         }
     }
 
     private fun installHooks() {
-        loadHookHandler(
-            GenerateHookHandler,
-            ScopeHookHandler,
-            IconHookHandler,
-            BottomHookHandler,
-            BgHookHandler,
-            XiaomiHookHandler,
-            OplusHookHandler,
-        )
-
+        val shouldLoadHandlers = synchronized(initLock) {
+            if (handlersLoaded) false else { handlersLoaded = true; true }
+        }
+        if (shouldLoadHandlers) {
+            loadHookHandler(
+                GenerateHookHandler, ScopeHookHandler, IconHookHandler,
+                BottomHookHandler, BgHookHandler, XiaomiHookHandler, OplusHookHandler,
+            )
+        } else {
+            Members.allHooks.forEach { if (!it.isToggleBound) it.unhook() }
+        }
         var resolvedCount = 0
         val unresolvedNames = mutableListOf<String>()
-        Members.allHooks.forEach { hookManager ->
-            if (!hookManager.isToggleBound) {
-                if (hookManager.member == null) unresolvedNames += hookManager.name else resolvedCount++
-                runCatching { hookManager.startHook(runtime) }
-                    .onFailure { XMLog.e(it) }
+        Members.allHooks.forEach { hm ->
+            if (!hm.isToggleBound) {
+                if (hm.member == null) unresolvedNames += hm.name else resolvedCount++
+                runCatching { hm.startHook(runtime) }.onFailure { XMLog.e(it) }
             }
         }
         val diag = runtime.diagnosticsSummary()

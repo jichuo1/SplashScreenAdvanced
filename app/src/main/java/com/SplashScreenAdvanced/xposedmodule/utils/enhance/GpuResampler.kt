@@ -21,68 +21,49 @@ import android.os.SystemClock
 import androidx.annotation.RequiresApi
 import com.SplashScreenAdvanced.xposedmodule.utils.XMLog
 import java.time.Duration
+import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 
 /**
- * GPU 重采样内核（AGSL RuntimeShader + 离屏 HardwareRenderer 管线）
+ * GPU 超分与抗锯齿内核（AGSL RuntimeShader + 离屏 HardwareRenderer，API 33+）。
  *
- * 与 CPU 内核 [Resampler] 实现同一套算法 —— 4-tap Mitchell 分离卷积 + 边缘感知
- * Unsharp Mask —— 但整条链跑在 GPU 上:
- *
- * ```
- * Drawable ──pass0──▶ 硬件位图 ──pass1──▶ H 卷积 ──pass2──▶ V 卷积 ──pass3──▶ 锐化 ──▶ 软件 Bitmap
- *   (栅格化)          (零拷贝传递: Bitmap.wrapHardwareBuffer → BitmapShader 作为下一趟输入)
- * ```
- *
- * alpha 处理: AGSL 全程工作在**预乘域** —— `shader.eval` 对预乘位图返回预乘色,
- * `main` 的输出也按预乘解释(官方文档语义), 因此 CPU 版的 premultiply/unpremultiply
- * 两趟全都不用做。
- *
- * ## 可靠性边界
- *
- * - 所有 GPU 对象 (`HardwareRenderer`/`RenderNode`) 绑定在一个带 Looper 的专用
- *   [HandlerThread] 上, 调用方线程阻塞等待结果(限时 [TASK_TIMEOUT_MS]);
- * - 首次调用先做一趟 2x2 探针渲染, 管线不可用(驱动/AGSL 编译失败)即永久回退;
- * - 运行期连续失败 [MAX_CONSECUTIVE_FAILS] 次后同样永久回退 —— 防住 SystemUI
- *   长生命周期里反复付失败的代价;
- * - 任何路径失败都返回 `null`, 由调用方退回 CPU 内核, 语义与 CPU 失败完全一致。
+ * 相比旧版 4-pass 分离 Mitchell：
+ * - 单趟 2D 边缘定向 Catmull-Rom + 局部 2×2 抗振铃（减少 1 趟 ImageReader/fence 同步开销，消除斜线锯齿）；
+ * - 融合定向 FXAA + AMD CAS 自适应锐化单趟收口，并严格钳位预乘域 `rgb <= a` 杜绝亮边光晕；
+ * - 原生支持矢量/自适应图标 2× SSAA 离屏高精降采样。
  */
 internal object GpuResampler {
 
-    /**
-     * 尝试在 GPU 上完成 栅格化 → Mitchell 重采样 → 锐化 全链
-     *
-     * @param src           源 Drawable（在 GPU 工作线程上栅格化, bounds 会还原）
-     * @param rasterSize    栅格化边长（源原生尺寸与目标尺寸的较小者, 由调用方算好）
-     * @param dstSize       目标边长
-     * @param sharpenAmount 锐化强度; <=0 时跳过锐化趟（调用方保证仅放大时传非 0）
-     * @param sharpenTau    边缘掩码阈值, 0..1 域（CPU 版 SHARPEN_TAU/255）
-     * @return 目标尺寸的软件 Bitmap; `null` = 不可用或失败, 调用方回退 CPU
-     */
+    fun prewarmAsync() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            Api33GpuResampler.prewarmAsync()
+        }
+    }
+
     fun enhance(
         src: Drawable,
         rasterSize: Int,
         dstSize: Int,
-        sharpenAmount: Float,
-        sharpenTau: Float,
+        directionalWeight: Float,
+        antiRinging: Float,
+        aaStrength: Float,
+        casStrength: Float,
         deadline: Long = Long.MAX_VALUE,
+        twoStage: Boolean = false,
     ): Bitmap? {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) return null
-        return Api33GpuResampler.enhance(src, rasterSize, dstSize, sharpenAmount, sharpenTau, deadline)
+        return Api33GpuResampler.enhance(
+            src, rasterSize, dstSize, directionalWeight, antiRinging, aaStrength, casStrength, deadline, twoStage,
+        )
     }
 }
 
 @RequiresApi(Build.VERSION_CODES.TIRAMISU)
 private object Api33GpuResampler {
-
     private const val TASK_TIMEOUT_MS = 3000L
     private const val MAX_CONSECUTIVE_FAILS = 3
 
-    /** GPU 工作线程: HardwareRenderer 要求 Looper 线程, 且 GL 状态必须串行访问 */
-    private val worker = HandlerThread("SSA-GpuResample").apply {
-        isDaemon = true
-        start()
-    }
+    private val worker = HandlerThread("SSA-GpuResample").apply { isDaemon = true; start() }
     private val handler = Handler(worker.looper)
     private val workQueue = DeadlineWorkQueue<Bitmap>(
         SystemClock::uptimeMillis, handler::post, handler::removeCallbacks, Bitmap::recycle,
@@ -90,131 +71,213 @@ private object Api33GpuResampler {
 
     private enum class State { UNKNOWN, OK, FAILED }
 
-    @Volatile
-    private var state = State.UNKNOWN
-
-    /** 连续失败计数: 探针成功后偶发的单趟失败不立刻判死, 连续超限才永久回退 */
+    @Volatile private var state = State.UNKNOWN
     private val consecutiveFails = AtomicInteger(0)
+    private val prewarmScheduled = AtomicBoolean(false)
 
-    // ---------------------------------------------------------------- AGSL 程序
+    fun prewarmAsync() {
+        if (state != State.UNKNOWN || !prewarmScheduled.compareAndSet(false, true)) return
+        handler.post {
+            if (state != State.UNKNOWN) return@post
+            val deadline = SystemClock.uptimeMillis() + TASK_TIMEOUT_MS
+            if (probe(deadline)) state = State.OK
+            else if (SystemClock.uptimeMillis() < deadline) state = State.FAILED
+        }
+    }
 
-    /**
-     * Mitchell-Netravali 分离卷积（水平/垂直共用一个程序, 由 `axis` 选择方向）
-     *
-     * 4-tap 手写展开而非 for 循环: 常量界循环在 AGSL 里虽被允许, 展开写法对各家
-     * ROM 的着色器编译器零风险, 且每趟只算一次权重。
-     */
-    private const val MITCHELL_SHADER = """
+    /** 单趟 2D 边缘定向 Catmull-Rom + 局部 2×2 抗振铃上采样（预乘域）。 */
+    private const val EEDI_AR_SHADER = """
         uniform shader src;
-        uniform float2 axis;
         uniform float srcLen;
         uniform float dstLen;
+        uniform float dirWeight;
+        uniform float arStrength;
 
-        float mitchell(float x) {
-            float b = 1.0 / 3.0;
-            float c = 1.0 / 3.0;
+        float cr(float x) {
             float ax = abs(x);
-            if (ax < 1.0) {
-                return ((12.0 - 9.0*b - 6.0*c) * ax*ax*ax
-                        + (-18.0 + 12.0*b + 6.0*c) * ax*ax
-                        + (6.0 - 2.0*b)) / 6.0;
-            }
-            if (ax < 2.0) {
-                return ((-b - 6.0*c) * ax*ax*ax
-                        + (6.0*b + 30.0*c) * ax*ax
-                        + (-12.0*b - 48.0*c) * ax
-                        + (8.0*b + 24.0*c)) / 6.0;
-            }
+            if (ax < 1.0) return (1.5 * ax - 2.5) * ax * ax + 1.0;
+            if (ax < 2.0) return ((-0.5 * ax + 2.5) * ax - 4.0) * ax + 2.0;
             return 0.0;
         }
 
+        half4 sampleAt(float x, float y, float last) {
+            return src.eval(float2(clamp(x, 0.0, last) + 0.5, clamp(y, 0.0, last) + 0.5));
+        }
+
         half4 main(float2 coord) {
-            // coord 已是像素中心坐标(AGSL fragCoord 约定), 等价 CPU 版 (x + 0.5)
-            float c0 = dot(coord, axis);
-            float center = c0 * (srcLen / dstLen) - 0.5;
-            float base = floor(center);
-            float frac = center - base;
+            float scale = srcLen / dstLen;
+            float2 sc = coord * scale - 0.5;
+            float2 base = floor(sc);
+            float2 f = clamp(sc - base, 0.0, 1.0);
             float last = srcLen - 1.0;
 
-            float s0 = clamp(base - 1.0, 0.0, last);
-            float s1 = clamp(base,       0.0, last);
-            float s2 = clamp(base + 1.0, 0.0, last);
-            float s3 = clamp(base + 2.0, 0.0, last);
-            float w0 = mitchell(-1.0 - frac);
-            float w1 = mitchell(0.0 - frac);
-            float w2 = mitchell(1.0 - frac);
-            float w3 = mitchell(2.0 - frac);
+            float wx0 = cr(-1.0 - f.x), wx1 = cr(-f.x), wx2 = cr(1.0 - f.x), wx3 = cr(2.0 - f.x);
+            float wy0 = cr(-1.0 - f.y), wy1 = cr(-f.y), wy2 = cr(1.0 - f.y), wy3 = cr(2.0 - f.y);
 
-            half4 acc =
-                src.eval(coord + axis * (s0 + 0.5 - c0)) * half(w0) +
-                src.eval(coord + axis * (s1 + 0.5 - c0)) * half(w1) +
-                src.eval(coord + axis * (s2 + 0.5 - c0)) * half(w2) +
-                src.eval(coord + axis * (s3 + 0.5 - c0)) * half(w3);
-            // 权重归一化, 与 CPU LUT 行为一致, 防浮点误差带来的亮度漂移
-            return acc / half(w0 + w1 + w2 + w3);
+            half4 r0 = sampleAt(base.x - 1.0, base.y - 1.0, last) * half(wx0)
+                     + sampleAt(base.x,       base.y - 1.0, last) * half(wx1)
+                     + sampleAt(base.x + 1.0, base.y - 1.0, last) * half(wx2)
+                     + sampleAt(base.x + 2.0, base.y - 1.0, last) * half(wx3);
+            half4 r1 = sampleAt(base.x - 1.0, base.y,       last) * half(wx0)
+                     + sampleAt(base.x,       base.y,       last) * half(wx1)
+                     + sampleAt(base.x + 1.0, base.y,       last) * half(wx2)
+                     + sampleAt(base.x + 2.0, base.y,       last) * half(wx3);
+            half4 r2 = sampleAt(base.x - 1.0, base.y + 1.0, last) * half(wx0)
+                     + sampleAt(base.x,       base.y + 1.0, last) * half(wx1)
+                     + sampleAt(base.x + 1.0, base.y + 1.0, last) * half(wx2)
+                     + sampleAt(base.x + 2.0, base.y + 1.0, last) * half(wx3);
+            half4 r3 = sampleAt(base.x - 1.0, base.y + 2.0, last) * half(wx0)
+                     + sampleAt(base.x,       base.y + 2.0, last) * half(wx1)
+                     + sampleAt(base.x + 1.0, base.y + 2.0, last) * half(wx2)
+                     + sampleAt(base.x + 2.0, base.y + 2.0, last) * half(wx3);
+
+            float wsum = (wx0 + wx1 + wx2 + wx3) * (wy0 + wy1 + wy2 + wy3);
+            half4 res = (r0 * half(wy0) + r1 * half(wy1) + r2 * half(wy2) + r3 * half(wy3)) / half(max(wsum, 1e-4));
+
+            half4 p00 = sampleAt(base.x,       base.y,       last);
+            half4 p10 = sampleAt(base.x + 1.0, base.y,       last);
+            half4 p01 = sampleAt(base.x,       base.y + 1.0, last);
+            half4 p11 = sampleAt(base.x + 1.0, base.y + 1.0, last);
+
+            half4 lo = min(min(p00, p10), min(p01, p11));
+            half4 hi = max(max(p00, p10), max(p01, p11));
+            res = mix(res, clamp(res, lo, hi), half(arStrength));
+
+            if (dirWeight > 0.0) {
+                half4 dM = abs(p00 - p11);
+                half4 dA = abs(p10 - p01);
+                float diffMain = float(dM.r + dM.g + dM.b + dM.a);
+                float diffAnti = float(dA.r + dA.g + dA.b + dA.a);
+                float contrast = abs(diffMain - diffAnti);
+                if (contrast > 0.08) {
+                    float blend = min(dirWeight, (contrast - 0.08) / 0.55 * dirWeight);
+                    half4 diag = (diffMain < diffAnti)
+                        ? mix(p00, p11, half((f.x + f.y) * 0.5))
+                        : mix(p01, p10, half((f.x + (1.0 - f.y)) * 0.5));
+                    res = mix(res, diag, half(blend));
+                }
+            }
+            half a = clamp(res.a, half(0.0), half(1.0));
+            return half4(clamp(res.rgb, half3(0.0), half3(a)), a);
         }
     """
 
-    /**
-     * 边缘感知 Unsharp Mask（与 CPU 版同式: `dst = src + amount × mask × (src − blur)`）
-     *
-     * CPU 版的盒模糊是分趟实现的; GPU 上单趟 9-tap 采样代价可忽略, 直接内联 3x3。
-     * 边缘采样依赖 BitmapShader CLAMP 边缘复制, 与 CPU 的边界处理语义一致。
-     */
-    private const val UNSHARP_SHADER = """
+    /** 2× SSAA 4-tap 双线性等价 16 采样高精降采样（利用硬件双线性 4 点覆盖 2×2 子像素块）。 */
+    private const val SSAA_DOWN_SHADER = """
         uniform shader src;
-        uniform float amount;
-        uniform float tau;
+        uniform float srcLen;
+        uniform float dstLen;
 
         half4 main(float2 coord) {
-            half4 p = src.eval(coord);
-            if (p.a <= 0.0) return half4(0.0);
-
-            half3 blur =
-                src.eval(coord + float2(-1.0, -1.0)).rgb +
-                src.eval(coord + float2( 0.0, -1.0)).rgb +
-                src.eval(coord + float2( 1.0, -1.0)).rgb +
-                src.eval(coord + float2(-1.0,  0.0)).rgb +
-                src.eval(coord).rgb +
-                src.eval(coord + float2( 1.0,  0.0)).rgb +
-                src.eval(coord + float2(-1.0,  1.0)).rgb +
-                src.eval(coord + float2( 0.0,  1.0)).rgb +
-                src.eval(coord + float2( 1.0,  1.0)).rgb;
-            blur /= 9.0;
-
-            half3 diff = p.rgb - blur;
-            float mag = (abs(diff.r) + abs(diff.g) + abs(diff.b)) / 3.0;
-            float k = amount * min(1.0, mag / tau);
-            return half4(p.rgb + diff * half(k), p.a);
+            float scale = srcLen / dstLen;
+            float2 c = coord * scale;
+            float r = scale * 0.25;
+            half4 acc =
+                src.eval(c + float2(-r, -r)) +
+                src.eval(c + float2( r, -r)) +
+                src.eval(c + float2(-r,  r)) +
+                src.eval(c + float2( r,  r));
+            acc *= half(0.25);
+            half a = clamp(acc.a, half(0.0), half(1.0));
+            return half4(clamp(acc.rgb, half3(0.0), half3(a)), a);
         }
     """
 
-    /**
-     * AGSL 编译产物全程只建一次 —— RuntimeShader 构造即触发 AGSL→SkSL 编译,
-     * 逐趟重建会让每次增强白付 2~3 次编译; 所有访问都串行在 worker 线程上, 无并发问题
-     */
-    private val mitchellShader by lazy { RuntimeShader(MITCHELL_SHADER) }
-    private val unsharpShader by lazy { RuntimeShader(UNSHARP_SHADER) }
+    /** 融合定向 FXAA + AMD CAS 对比度自适应锐化（严格保持预乘域 rgb <= a）。 */
+    private const val FXAA_CAS_SHADER = """
+        uniform shader src;
+        uniform float aaStrength;
+        uniform float casStrength;
 
-    // ---------------------------------------------------------------- 对外入口
+        float luma(half4 p) {
+            return dot(float3(p.rgb), float3(0.299, 0.587, 0.114)) + float(p.a) * 0.25;
+        }
+
+        half4 main(float2 coord) {
+            half4 c = src.eval(coord);
+            half4 n = src.eval(coord + float2( 0.0, -1.0));
+            half4 s = src.eval(coord + float2( 0.0,  1.0));
+            half4 l = src.eval(coord + float2(-1.0,  0.0));
+            half4 r = src.eval(coord + float2( 1.0,  0.0));
+
+            half4 cur = c;
+            if (aaStrength > 0.0) {
+                float lC = luma(c), lN = luma(n), lS = luma(s), lL = luma(l), lR = luma(r);
+                float lMin = min(lC, min(min(lN, lS), min(lL, lR)));
+                float lMax = max(lC, max(max(lN, lS), max(lL, lR)));
+                float range = lMax - lMin;
+                if (range >= max(0.045, lMax * 0.08)) {
+                    float lNW = luma(src.eval(coord + float2(-1.0, -1.0)));
+                    float lNE = luma(src.eval(coord + float2( 1.0, -1.0)));
+                    float lSW = luma(src.eval(coord + float2(-1.0,  1.0)));
+                    float lSE = luma(src.eval(coord + float2( 1.0,  1.0)));
+                    float2 dir = float2(-((lNW + lNE) - (lSW + lSE)), (lNW + lSW) - (lNE + lSE));
+                    float len = length(dir);
+                    if (len > 0.02) {
+                        float2 step = (dir / len) * 0.75;
+                        half4 tAvg = (src.eval(coord + step) + src.eval(coord - step)) * half(0.5);
+                        half4 crossAvg = (n + s + l + r) * half(0.25);
+                        float subpix = clamp(abs(luma(crossAvg) - lC) / range, 0.0, 1.0);
+                        float blend = clamp(subpix * subpix * 0.75 * aaStrength, 0.0, 0.75);
+                        cur = mix(c, tAvg, half(blend));
+                    }
+                }
+            }
+
+            if (casStrength > 0.0 && cur.a > half(0.0)) {
+                float lCur = dot(float3(cur.rgb), float3(0.299, 0.587, 0.114));
+                float lN = dot(float3(n.rgb), float3(0.299, 0.587, 0.114));
+                float lS = dot(float3(s.rgb), float3(0.299, 0.587, 0.114));
+                float lL = dot(float3(l.rgb), float3(0.299, 0.587, 0.114));
+                float lR = dot(float3(r.rgb), float3(0.299, 0.587, 0.114));
+                float minL = min(lCur, min(min(lN, lS), min(lL, lR)));
+                float maxL = max(lCur, max(max(lN, lS), max(lL, lR)));
+                float amp = sqrt(clamp(min(minL, 1.0 - maxL) / max(maxL, 1e-4), 0.0, 1.0));
+                float peak = -1.0 / (8.0 - 3.0 * clamp(casStrength, 0.0, 1.0));
+                float wgt = amp * peak;
+                half3 sharp = (cur.rgb + half(wgt) * (n.rgb + s.rgb + l.rgb + r.rgb)) / half(1.0 + 4.0 * wgt);
+                cur = half4(clamp(sharp, half3(0.0), half3(cur.a)), cur.a);
+            }
+            half a = clamp(cur.a, half(0.0), half(1.0));
+            return half4(clamp(cur.rgb, half3(0.0), half3(a)), a);
+        }
+    """
+
+    private val eediShader by lazy { RuntimeShader(EEDI_AR_SHADER) }
+    private val ssaaDownShader by lazy { RuntimeShader(SSAA_DOWN_SHADER) }
+    private val fxaaCasShader by lazy { RuntimeShader(FXAA_CAS_SHADER) }
+    private val emptyPlaceholderShader by lazy {
+        BitmapShader(
+            Bitmap.createBitmap(1, 1, Bitmap.Config.ARGB_8888),
+            Shader.TileMode.CLAMP,
+            Shader.TileMode.CLAMP,
+        )
+    }
+
+    private fun bitmapShader(bmp: Bitmap, linear: Boolean): BitmapShader =
+        BitmapShader(bmp, Shader.TileMode.CLAMP, Shader.TileMode.CLAMP).apply {
+            filterMode = if (linear) BitmapShader.FILTER_MODE_LINEAR else BitmapShader.FILTER_MODE_NEAREST
+        }
 
     fun enhance(
         src: Drawable,
         rasterSize: Int,
         dstSize: Int,
-        sharpenAmount: Float,
-        sharpenTau: Float,
-        deadline: Long = Long.MAX_VALUE,
+        directionalWeight: Float,
+        antiRinging: Float,
+        aaStrength: Float,
+        casStrength: Float,
+        deadline: Long,
+        twoStage: Boolean = false,
     ): Bitmap? {
         if (state == State.FAILED) return null
         val taskDeadline = minOf(deadline, SystemClock.uptimeMillis() + TASK_TIMEOUT_MS)
         if (SystemClock.uptimeMillis() >= taskDeadline) return null
-        // 超时的 GPU 任务可能仍在驱动中；与 CPU 回退及宿主各用独立 Drawable。
         val input = src.copyForRendering() ?: return null
         return try {
             workQueue.run(taskDeadline) {
                 try {
-                    doEnhance(input, rasterSize, dstSize, sharpenAmount, sharpenTau, taskDeadline)
+                    doEnhance(input, rasterSize, dstSize, directionalWeight, antiRinging, aaStrength, casStrength, taskDeadline, twoStage)
                 } catch (t: Throwable) {
                     noteFailure()
                     XMLog.e(t = t) { "GpuResampler: render failed" }
@@ -228,27 +291,31 @@ private object Api33GpuResampler {
         }
     }
 
-    // ---------------------------------------------------------------- 管线内部
-    // 以下全部运行在 worker 线程上
-
     private fun doEnhance(
-        src: Drawable, rasterSize: Int, dstSize: Int, sharpen: Float, tau: Float,
+        src: Drawable,
+        rasterSize: Int,
+        dstSize: Int,
+        dirWeight: Float,
+        arStrength: Float,
+        aaStrength: Float,
+        casStrength: Float,
         deadline: Long,
+        twoStage: Boolean,
     ): Bitmap? {
         if (state == State.FAILED || SystemClock.uptimeMillis() >= deadline) return null
         if (state == State.UNKNOWN) {
             if (!probe(deadline)) {
-                // 到期不是驱动不支持；真正的探针失败才永久关闭。
                 if (SystemClock.uptimeMillis() < deadline) state = State.FAILED
                 return null
             }
             state = State.OK
         }
         if (SystemClock.uptimeMillis() >= deadline) return null
+
         val renderer = HardwareRenderer()
         var cur: Bitmap? = null
         try {
-            // pass0: 栅格化 —— Drawable 直接画进录制 Canvas, 省掉软件位图与 IntArray
+            // pass0: 离屏栅格化（低分位图以真实源尺寸栅格化；矢量/自适应在 SSAA 档以 2× 栅格化）
             cur = renderPass(renderer, rasterSize, rasterSize, deadline) { canvas ->
                 val original = Rect(src.bounds)
                 try {
@@ -259,43 +326,123 @@ private object Api33GpuResampler {
                 }
             } ?: return fail()
 
-            // pass1/2: Mitchell 分离卷积（仅确实需要放大时, 与 CPU 版同条件）
-            if (rasterSize < dstSize) {
-                if (SystemClock.uptimeMillis() >= deadline) return null
-                cur = convolve(renderer, cur, rasterSize, dstSize, horizontal = true, deadline)
-                    ?: return fail()
-                if (SystemClock.uptimeMillis() >= deadline) return null
-                cur = convolve(renderer, cur, rasterSize, dstSize, horizontal = false, deadline)
-                    ?: return fail()
+            // pass1: 上采样（支持极致档 2-stage EEDI+FXAA/CAS 级联）或降采样（2× SSAA 收敛）
+            var curSize = rasterSize
+            if (curSize < dstSize) {
+                if (twoStage && curSize <= 320 && curSize * 3 <= dstSize * 2 && curSize * 2 != dstSize) {
+                    val mid = curSize * 2
+                    val prev1 = cur; cur = null
+                    cur = runEediPass(renderer, prev1, curSize, mid, dirWeight, arStrength, deadline) ?: return fail()
+                    val prev2 = cur; cur = null
+                    cur = runFxaaCasPass(renderer, prev2, mid, aa = 0.5f, cas = 0.4f, deadline) ?: return fail()
+                    curSize = mid
+                }
+                if (curSize < dstSize) {
+                    val prev = cur; cur = null
+                    cur = runEediPass(renderer, prev, curSize, dstSize, dirWeight, arStrength, deadline) ?: return fail()
+                } else if (curSize > dstSize) {
+                    val prev = cur; cur = null
+                    cur = runSsaaDownPass(renderer, prev, curSize, dstSize, deadline) ?: return fail()
+                }
+            } else if (curSize > dstSize) {
+                val prev = cur; cur = null
+                cur = runSsaaDownPass(renderer, prev, curSize, dstSize, deadline) ?: return fail()
             }
 
-            // pass3: 边缘感知锐化
-            if (sharpen > 0f) {
-                if (SystemClock.uptimeMillis() >= deadline) return null
-                cur = sharpenPass(renderer, cur, dstSize, sharpen, tau, deadline) ?: return fail()
+            // pass2: 定向 FXAA + CAS 对比度自适应锐化
+            if (aaStrength > 0f || casStrength > 0f) {
+                val prev = cur; cur = null
+                cur = runFxaaCasPass(renderer, prev, dstSize, aaStrength, casStrength, deadline) ?: return fail()
             }
 
-            // 唯一一次回读: 硬件位图 → 软件 Bitmap (Bitmap 内部存储本就是预乘域)
             if (SystemClock.uptimeMillis() >= deadline) return null
             val result = cur.copy(Bitmap.Config.ARGB_8888, false)
-            return if (result != null) {
-                noteSuccess()
-                result
-            } else fail()
+            return if (result != null) { noteSuccess(); result } else fail()
         } finally {
+            try {
+                eediShader.setInputShader("src", emptyPlaceholderShader)
+                ssaaDownShader.setInputShader("src", emptyPlaceholderShader)
+                fxaaCasShader.setInputShader("src", emptyPlaceholderShader)
+            } catch (_: Throwable) {
+            }
             cur?.takeUnless { it.isRecycled }?.recycle()
             renderer.destroy()
         }
     }
 
-    /**
-     * 渲染一趟离屏 pass 并把结果包装成硬件 Bitmap
-     *
-     * `wrapHardwareBuffer` 的 Bitmap 自持 buffer 引用，关闭本地句柄和 ImageReader，
-     * 由各趟的 Bitmap 负责后续生命周期。
-     */
+    private fun runEediPass(
+        renderer: HardwareRenderer,
+        srcBitmap: Bitmap,
+        srcSize: Int,
+        dstSize: Int,
+        dirWeight: Float,
+        arStrength: Float,
+        deadline: Long,
+    ): Bitmap? = runShaderPass(renderer, srcBitmap, dstSize, deadline) { bmp ->
+        eediShader.apply {
+            setInputShader("src", bitmapShader(bmp, linear = false))
+            setFloatUniform("srcLen", srcSize.toFloat())
+            setFloatUniform("dstLen", dstSize.toFloat())
+            setFloatUniform("dirWeight", dirWeight)
+            setFloatUniform("arStrength", arStrength)
+        }
+    }
+
+    private fun runSsaaDownPass(
+        renderer: HardwareRenderer,
+        srcBitmap: Bitmap,
+        srcSize: Int,
+        dstSize: Int,
+        deadline: Long,
+    ): Bitmap? = runShaderPass(renderer, srcBitmap, dstSize, deadline) { bmp ->
+        ssaaDownShader.apply {
+            setInputShader("src", bitmapShader(bmp, linear = true))
+            setFloatUniform("srcLen", srcSize.toFloat())
+            setFloatUniform("dstLen", dstSize.toFloat())
+        }
+    }
+
+    private fun runFxaaCasPass(
+        renderer: HardwareRenderer,
+        srcBitmap: Bitmap,
+        dstSize: Int,
+        aa: Float,
+        cas: Float,
+        deadline: Long,
+    ): Bitmap? = runShaderPass(renderer, srcBitmap, dstSize, deadline) { bmp ->
+        fxaaCasShader.apply {
+            setInputShader("src", bitmapShader(bmp, linear = true))
+            setFloatUniform("aaStrength", aa)
+            setFloatUniform("casStrength", cas)
+        }
+    }
+
+    private fun runShaderPass(
+        renderer: HardwareRenderer,
+        srcBitmap: Bitmap,
+        dstSize: Int,
+        deadline: Long,
+        configure: (Bitmap) -> RuntimeShader,
+    ): Bitmap? {
+        if (SystemClock.uptimeMillis() >= deadline) {
+            if (!srcBitmap.isRecycled) srcBitmap.recycle()
+            return null
+        }
+        val shader = configure(srcBitmap)
+        val out = renderPass(renderer, dstSize, dstSize, deadline) { canvas ->
+            canvas.drawRect(0f, 0f, dstSize.toFloat(), dstSize.toFloat(), Paint().apply { this.shader = shader })
+        }
+        // 仅在 fence 明确完成后立即回收源硬件位图；超时失败时交由 GC 回收避免 GPU 在途采样 UAF
+        if (out != null && !srcBitmap.isRecycled) srcBitmap.recycle()
+        return out
+    }
+
     private fun renderPass(
-        renderer: HardwareRenderer, w: Int, h: Int, deadline: Long, record: (Canvas) -> Unit,
+        renderer: HardwareRenderer,
+        w: Int,
+        h: Int,
+        deadline: Long,
+        record: (Canvas) -> Unit,
     ): Bitmap? {
         if (SystemClock.uptimeMillis() >= deadline) return null
         val reader = ImageReader.newInstance(
@@ -303,8 +450,7 @@ private object Api33GpuResampler {
             HardwareBuffer.USAGE_GPU_SAMPLED_IMAGE or HardwareBuffer.USAGE_GPU_COLOR_OUTPUT,
         )
         try {
-            val node = RenderNode("SSA-Resample")
-            node.setPosition(0, 0, w, h)
+            val node = RenderNode("SSA-Resample").apply { setPosition(0, 0, w, h) }
             try {
                 record(node.beginRecording(w, h))
             } finally {
@@ -312,14 +458,10 @@ private object Api33GpuResampler {
             }
             renderer.setContentRoot(node)
             renderer.setSurface(reader.surface)
-            renderer.createRenderRequest()
-                .setWaitForPresent(true)
-                .syncAndDraw()
+            renderer.createRenderRequest().setWaitForPresent(true).syncAndDraw()
 
             val image = reader.acquireLatestImage() ?: return null
             try {
-                // syncAndDraw(setWaitForPresent=true) 已等待呈现完成, 这里只是兜底;
-                // fence 正常已就绪, await 立即返回
                 val remaining = (deadline - SystemClock.uptimeMillis()).coerceIn(0L, 500L)
                 if (remaining <= 0L) return null
                 val ready = runCatching { image.fence.await(Duration.ofMillis(remaining)) }.getOrDefault(false)
@@ -330,67 +472,13 @@ private object Api33GpuResampler {
                 image.close()
             }
         } finally {
+            try { renderer.setSurface(null) } catch (_: Throwable) {}
             reader.close()
         }
     }
 
-    /** Mitchell 分离卷积的一趟（axis 选择采样方向） */
-    private fun convolve(
-        renderer: HardwareRenderer,
-        srcBitmap: Bitmap,
-        srcLen: Int,
-        dstLen: Int,
-        horizontal: Boolean,
-        deadline: Long,
-    ): Bitmap? {
-        val shader = mitchellShader.apply {
-            setInputShader(
-                "src",
-                BitmapShader(srcBitmap, Shader.TileMode.CLAMP, Shader.TileMode.CLAMP),
-            )
-            setFloatUniform("axis", if (horizontal) 1f else 0f, if (horizontal) 0f else 1f)
-            setFloatUniform("srcLen", srcLen.toFloat())
-            setFloatUniform("dstLen", dstLen.toFloat())
-        }
-        val dstW = if (horizontal) dstLen else srcBitmap.width
-        val dstH = if (horizontal) srcBitmap.height else dstLen
-        return renderPass(renderer, dstW, dstH, deadline) { canvas ->
-            canvas.drawRect(
-                0f, 0f, dstW.toFloat(), dstH.toFloat(),
-                Paint().apply { this.shader = shader },
-            )
-        }.also { srcBitmap.recycle() }
-    }
-
-    /** 边缘感知锐化趟 */
-    private fun sharpenPass(
-        renderer: HardwareRenderer,
-        srcBitmap: Bitmap,
-        size: Int,
-        amount: Float,
-        tau: Float,
-        deadline: Long,
-    ): Bitmap? {
-        val shader = unsharpShader.apply {
-            setInputShader(
-                "src",
-                BitmapShader(srcBitmap, Shader.TileMode.CLAMP, Shader.TileMode.CLAMP),
-            )
-            setFloatUniform("amount", amount)
-            setFloatUniform("tau", tau)
-        }
-        return renderPass(renderer, size, size, deadline) { canvas ->
-            canvas.drawRect(
-                0f, 0f, size.toFloat(), size.toFloat(),
-                Paint().apply { this.shader = shader },
-            )
-        }.also { srcBitmap.recycle() }
-    }
-
-    /** 探针: 强制编译两个 AGSL 程序 + 一趟 2x2 渲染, 管线不可用在这里暴露 */
     private fun probe(deadline: Long): Boolean = runCatching {
-        // 触发 lazy 编译 —— 着色器编译器异常应在探针期就判死, 而不是留到首个真实任务
-        mitchellShader; unsharpShader
+        eediShader; ssaaDownShader; fxaaCasShader
         val renderer = HardwareRenderer()
         try {
             val bitmap = renderPass(renderer, 2, 2, deadline) { it.drawColor(Color.TRANSPARENT) }
@@ -401,12 +489,7 @@ private object Api33GpuResampler {
         }
     }.getOrDefault(false)
 
-    // ---------------------------------------------------------------- 失败记账
-
-    private fun fail(): Bitmap? {
-        noteFailure()
-        return null
-    }
+    private fun fail(): Bitmap? { noteFailure(); return null }
 
     private fun noteFailure() {
         if (consecutiveFails.incrementAndGet() >= MAX_CONSECUTIVE_FAILS) {
@@ -415,6 +498,5 @@ private object Api33GpuResampler {
         }
     }
 
-    /** 完成整条渲染管线后清零连续失败数。 */
     private fun noteSuccess() = consecutiveFails.set(0)
 }

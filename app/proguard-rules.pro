@@ -12,19 +12,15 @@
 #   public *;
 #}
 
-# Uncomment this to preserve the line number information for
-# debugging stack traces.
-#-keepattributes SourceFile,LineNumberTable
-
-# If you keep the line number information, uncomment this to
-# hide the original source file name.
-#-renamesourcefileattribute SourceFile
+# Preserve line numbers for release stack-trace retracing while hiding original filenames.
+-keepattributes SourceFile,LineNumberTable
+-renamesourcefileattribute SourceFile
 -keep class com.SplashScreenAdvanced.xposedmodule.ui.MainActivity
 
-# libxposed
+# libxposed: keep HookEntry class name (avoid root-package getPackage()==null edge cases) while still optimizing/obfuscating internals
 -dontwarn io.github.libxposed.annotation.**
 -adaptresourcefilecontents META-INF/xposed/java_init.list
--keep,allowoptimization,allowobfuscation public class * extends io.github.libxposed.api.XposedModule {
+-keep,allowoptimization public class * extends io.github.libxposed.api.XposedModule {
     public <init>();
 }
 

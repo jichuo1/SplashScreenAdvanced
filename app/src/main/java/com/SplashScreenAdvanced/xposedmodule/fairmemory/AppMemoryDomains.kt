@@ -10,21 +10,10 @@ import io.github.jichuo1.meguviz.memory.android.MemoryPressureAdapter
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
 
-/**
- * 模块 App 进程独占的原生/平台内存域适配器：
- * - 通过 `mgmem-android` (`ManagedMemoryDomain.arena` + `MemoryPressureAdapter`) 管理离线扫描等大块 CPU 临时工作区，
- *   并在 TRIM/CRITICAL 压力下主动收敛预算；
- * - 通过 `meguviz-android-runtime` (`MemoryBudgetObserver`) 在 Android 17+ (`API >= 37.2`) 监听进程预算变化。
- *
- * 严格隔离在模块 App 进程内，禁止在 `SystemUI` 或 `system_server` 加载 `libmgmem_pressure_jni.so`。
- */
+/** 模块 App 进程独占内存域适配器（`mgmem-android` Arena + Android 17+/18 `MemoryBudgetObserver`）。 */
 class AppMemoryDomains(context: Context) {
     private val appContext: Context = context.applicationContext ?: context
-
-    private val worker = Executors.newSingleThreadExecutor { task ->
-        Thread(task, "SSA-MemoryDomain").apply { isDaemon = true }
-    }
-
+    private val worker = Executors.newSingleThreadExecutor { Thread(it, "SSA-MemoryDomain").apply { isDaemon = true } }
     private val lock = Any()
     private var domain: ManagedMemoryDomain? = null
     private var pressure: ManagedMemoryDomain.Pressure? = null
@@ -37,7 +26,7 @@ class AppMemoryDomains(context: Context) {
         private set
 
     fun attachBudgetObserver() {
-        runCatching {
+        try {
             if (Looper.myLooper() != Looper.getMainLooper()) return
             synchronized(lock) {
                 if (budgetObserver != null) return
@@ -45,86 +34,73 @@ class AppMemoryDomains(context: Context) {
                     FairMemoryController.trimLocalCaches(appContext, "api37-budget", critical = false)
                 }
             }
-        }.onFailure { t ->
+        } catch (t: Throwable) {
             XMLog.w(TAG) { "MemoryBudgetObserver attach skipped: ${t.javaClass.simpleName}" }
         }
     }
 
     private fun ensureArenaLocked(): ManagedMemoryDomain? {
         domain?.let { existing ->
-            val state = runCatching { existing.state() }.getOrDefault(ManagedMemoryDomain.QUARANTINED)
-            if (state == ManagedMemoryDomain.OPEN) return existing
+            if (runCatching { existing.state() }.getOrDefault(ManagedMemoryDomain.QUARANTINED) == ManagedMemoryDomain.OPEN) return existing
             closeLocked()
         }
         return runCatching {
             val created = ManagedMemoryDomain.arena(ARENA_BUDGET_BYTES, ARENA_CHUNK_BYTES)
-            val attachedPressure = created.attachPressure(MODERATE_BUDGET_BYTES, 0L)
-            val pressureBackend = ManagedPressureBackend(attachedPressure)
-            val pressureAdapter = MemoryPressureAdapter(appContext, pressureBackend)
-            domain = created
-            pressure = attachedPressure
-            backend = pressureBackend
-            adapter = pressureAdapter
+            val attached = created.attachPressure(MODERATE_BUDGET_BYTES, 0L)
+            val pb = ManagedPressureBackend(attached)
+            val pa = MemoryPressureAdapter(appContext, pb)
+            domain = created; pressure = attached; backend = pb; adapter = pa
             created
-        }.onFailure { t ->
-            XMLog.w(TAG) { "ManagedMemoryDomain unavailable: ${t.javaClass.simpleName}: ${t.message}" }
+        }.onFailure {
+            XMLog.w(TAG) { "ManagedMemoryDomain unavailable: ${it.javaClass.simpleName}: ${it.message}" }
             closeLocked()
         }.getOrNull()
     }
 
-    /** 在离线扫描开始前恢复正常预算配额 */
     fun restoreNormalBudget() {
         isUnderCriticalPressure = false
-        runCatching {
+        try {
             worker.submit {
                 synchronized(lock) {
                     val arena = ensureArenaLocked() ?: return@submit
-                    runCatching { arena.setBudget(ARENA_BUDGET_BYTES) }
+                    try { arena.setBudget(ARENA_BUDGET_BYTES) } catch (_: Throwable) {}
                     adapter?.restoreBudget()
                 }
             }.get(800, TimeUnit.MILLISECONDS)
+        } catch (_: Throwable) {
         }
     }
 
-    /**
-     * 释放托管内存域与 API 17+ 预算观察者资源。
-     */
     fun close() {
         synchronized(lock) {
-            runCatching { budgetObserver?.close() }
+            try { budgetObserver?.close() } catch (_: Throwable) {}
             budgetObserver = null
             closeLocked()
         }
-        runCatching { worker.shutdownNow() }
+        try { worker.shutdownNow() } catch (_: Throwable) {}
     }
 
-    /** 响应公平内存或系统 TRIM/LOW_MEMORY 信号，收敛托管工作区预算 */
     fun submitPressure(critical: Boolean) {
         if (critical) isUnderCriticalPressure = true
-        runCatching {
+        try {
             worker.execute {
                 synchronized(lock) {
-                    val level = if (critical) {
-                        ManagedMemoryDomain.Pressure.CRITICAL
-                    } else {
-                        ManagedMemoryDomain.Pressure.MODERATE
-                    }
-                    pressure?.let { runCatching { it.submit(level) } }
-                    if (critical) {
-                        domain?.let { runCatching { it.setBudget(0L) } }
-                    }
+                    val level = if (critical) ManagedMemoryDomain.Pressure.CRITICAL else ManagedMemoryDomain.Pressure.MODERATE
+                    pressure?.let { p -> try { p.submit(level) } catch (_: Throwable) {} }
+                    if (critical) domain?.let { d -> try { d.setBudget(0L) } catch (_: Throwable) {} }
                 }
             }
+        } catch (_: Throwable) {
         }
     }
 
     private fun closeLocked() {
-        runCatching { adapter?.close() }
+        try { adapter?.close() } catch (_: Throwable) {}
         adapter = null
-        runCatching { backend?.close() }
+        try { backend?.close() } catch (_: Throwable) {}
         backend = null
         pressure = null
-        runCatching { domain?.close() }
+        try { domain?.close() } catch (_: Throwable) {}
         domain = null
     }
 

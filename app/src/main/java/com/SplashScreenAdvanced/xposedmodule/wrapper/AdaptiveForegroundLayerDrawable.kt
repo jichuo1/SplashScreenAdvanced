@@ -1,5 +1,6 @@
 package com.SplashScreenAdvanced.xposedmodule.wrapper
 
+import android.content.res.Resources
 import android.graphics.Canvas
 import android.graphics.ColorFilter
 import android.graphics.PixelFormat
@@ -10,12 +11,12 @@ import android.graphics.drawable.Drawable
  * 仅绘制自适应图标前景层的 Drawable (不绘制背景, 不套遮罩)
  *
  * 图层几何与 AdaptiveIconDrawable 一致: 图层边界为视图边界以中心向外扩到 1.5 倍
- *
- * 字段名 mForegroundDrawable 被 IconEnhanceEngine.unwrapForeground 反射读取, 不可改名
  */
 class AdaptiveForegroundLayerDrawable(
     private val mForegroundDrawable: Drawable
 ) : Drawable(), Drawable.Callback {
+
+    internal val foregroundDrawable: Drawable get() = mForegroundDrawable
 
     init {
         mForegroundDrawable.callback = this
@@ -62,6 +63,9 @@ class AdaptiveForegroundLayerDrawable(
         val fgState = mForegroundDrawable.constantState ?: return null
         return object : ConstantState() {
             override fun newDrawable(): Drawable = AdaptiveForegroundLayerDrawable(fgState.newDrawable())
+            override fun newDrawable(res: Resources?): Drawable = AdaptiveForegroundLayerDrawable(fgState.newDrawable(res))
+            override fun newDrawable(res: Resources?, theme: Resources.Theme?): Drawable =
+                AdaptiveForegroundLayerDrawable(fgState.newDrawable(res, theme))
             override fun getChangingConfigurations(): Int = fgState.changingConfigurations
         }
     }

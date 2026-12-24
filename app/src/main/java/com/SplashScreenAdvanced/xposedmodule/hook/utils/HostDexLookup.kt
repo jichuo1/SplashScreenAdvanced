@@ -17,9 +17,8 @@ import java.io.File
 import java.util.Properties
 
 /**
- * 宿主类查找：先走零 JNI 的 AOSP/OEM 类名直查与持久 Stamp 缓存，仅在类名失效时通过
- * `DexMeguviz 1.2.0` (`AndroidApkSources` + `DexRefHookBridge.queryAndBindBatch`) +
- * `MeguvizRef AndroidEnvironment` 静态扫描 DEX 并写回真实类名。
+ * 宿主类查找：先走零 JNI 类名直查与持久 Stamp 缓存，仅失效时通过
+ * `DexMeguviz` (`AndroidApkSources` + `DexRefHookBridge.queryAndBindBatch`) 静态扫描 DEX。
  */
 object HostDexLookup {
     private const val MIB = 1024L * 1024L
@@ -29,72 +28,41 @@ object HostDexLookup {
     )
 
     private val lock = Any()
-
-    @Volatile
-    private var loader: ClassLoader? = null
-
-    @Volatile
-    private var codePaths: List<String> = emptyList()
-
-    @Volatile
-    private var cache: StampCache? = null
-
+    @Volatile private var loader: ClassLoader? = null
+    @Volatile private var codePaths: List<String> = emptyList()
+    @Volatile private var cache: StampCache? = null
     private val openedSources = mutableListOf<AndroidApkSources.Opened>()
+    @Volatile private var nativeUnavailable = false
 
-    @Volatile
-    private var nativeUnavailable = false
-
-    fun attach(
-        classLoader: ClassLoader,
-        cacheDir: File?,
-        apkPath: String?,
-        context: Context? = null,
-    ) {
+    fun attach(classLoader: ClassLoader, cacheDir: File?, apkPath: String?, context: Context? = null) {
         synchronized(lock) {
             closeBridgeLocked()
-            this.loader = classLoader
+            loader = classLoader
             val discovered = buildList {
-                if (context != null) {
-                    runCatching { AndroidEnvironment.capture(context).codePaths() }
-                        .getOrNull()
-                        ?.let(::addAll)
-                }
+                if (context != null) runCatching { AndroidEnvironment.capture(context).codePaths() }.getOrNull()?.let(::addAll)
                 if (!apkPath.isNullOrEmpty()) add(apkPath)
             }.distinct().filter { File(it).isFile }
-            this.codePaths = discovered
-            val stamp = buildStamp(discovered)
-            this.cache = cacheDir?.let { StampCache(File(it, "ssa_dexmeguviz.properties"), stamp) }
+            codePaths = discovered
+            cache = cacheDir?.let { StampCache(File(it, "ssa_dexmeguviz.properties"), buildStamp(discovered)) }
         }
     }
 
-    fun closeBridge() {
-        synchronized(lock) { closeBridgeLocked() }
-    }
+    fun closeBridge() = synchronized(lock) { closeBridgeLocked() }
 
-    /**
-     * 按 [names] 依次 [Class.forName]，失败则查持久 Stamp 缓存，再失败才触发 `DexMeguviz` 静态扫描。
-     */
     fun findClass(vararg names: String, query: DexClassRule? = null): Class<*>? {
-        val cl = loader
-        if (cl == null) {
+        val cl = loader ?: run {
             XMLog.w { "HostDexLookup.findClass before attach: ${names.joinToString()}" }
             return null
         }
-        names.forEach { name ->
-            name.toClassOrNull(loader = cl)?.let { return it }
-        }
+        names.firstNotNullOfOrNull { it.toClassOrNull(loader = cl) }?.let { return it }
         val cacheKey = query?.id ?: names.firstOrNull() ?: return null
         cache?.get(cacheKey)?.toClassOrNull(loader = cl)?.let { return it }
         if (query == null || nativeUnavailable) return null
 
         return synchronized(lock) {
-            names.forEach { name ->
-                name.toClassOrNull(loader = cl)?.let { return@synchronized it }
-            }
+            names.firstNotNullOfOrNull { it.toClassOrNull(loader = cl) }?.let { return@synchronized it }
             cache?.get(cacheKey)?.toClassOrNull(loader = cl)?.let { return@synchronized it }
-            val resolved = scanRuleLocked(cl, query) ?: return@synchronized null
-            cache?.put(cacheKey, resolved.name)
-            resolved
+            scanRuleLocked(cl, query)?.also { cache?.put(cacheKey, it.name) }
         }
     }
 
@@ -103,17 +71,15 @@ object HostDexLookup {
         if (paths.isEmpty()) return null
         for (branch in rule.branches) {
             val queryBytes = branch.toQueryIrBytes()
+            val hint = branch.classNameContains
+            val verifier = branch.verify
             for (path in paths) {
                 val snapshot = openSnapshotLocked(path) ?: continue
                 val queryBatch = try {
                     DexRefHookBridge.queryAndBindBatch(snapshot, arrayOf(queryBytes), cl, 32, MIB, 1_000_000L)
-                } catch (e: UnsatisfiedLinkError) {
-                    nativeUnavailable = true
-                    XMLog.w { "DexMeguviz native unavailable: ${e.message}" }
-                    return null
                 } catch (e: LinkageError) {
                     nativeUnavailable = true
-                    XMLog.w { "DexMeguviz linkage unavailable: ${e.message}" }
+                    XMLog.w { "DexMeguviz native/linkage unavailable: ${e.message}" }
                     return null
                 } catch (t: Throwable) {
                     XMLog.e(t = t) { "DexMeguviz query failed for ${rule.id}" }
@@ -122,40 +88,36 @@ object HostDexLookup {
 
                 val candidates = queryBatch.bindings().queries().firstOrNull()?.candidates().orEmpty()
                 if (candidates.isEmpty()) continue
-
-                val hint = branch.classNameContains
-                val verifier = branch.verify
                 val fallbackOwners = ArrayList<String>()
 
                 for (binding in candidates) {
                     if (binding.status() == DexRefHookBridge.Status.BOUND) {
                         val boundClass = binding.method()?.declaringClass
                         if (boundClass != null) {
-                            val className = boundClass.name
-                            val simpleName = className.substringAfterLast('.')
-                            if (hint == null || simpleName.contains(hint) || className.contains(hint)) {
-                                if (verifier == null || runCatching { verifier(boundClass) }.getOrDefault(false)) {
-                                    return boundClass
-                                }
-                            }
+                            if (matchesClass(boundClass, hint, verifier)) return boundClass
                             continue
                         }
                     }
                     binding.candidate()?.owner?.let(fallbackOwners::add)
                 }
-
+                val dotHint = hint?.replace('/', '.')
                 for (ownerDesc in fallbackOwners) {
                     val className = dexOwnerToClassName(ownerDesc)
-                    val simpleName = className.substringAfterLast('.')
-                    if (hint != null && !simpleName.contains(hint) && !className.contains(hint)) continue
+                    if (dotHint != null && !className.substringAfterLast('.').contains(dotHint) && !className.contains(dotHint)) continue
                     val candidateClass = className.toClassOrNull(loader = cl) ?: continue
-                    if (verifier == null || runCatching { verifier(candidateClass) }.getOrDefault(false)) {
-                        return candidateClass
-                    }
+                    if (verifier == null || runCatching { verifier(candidateClass) }.getOrDefault(false)) return candidateClass
                 }
             }
         }
         return null
+    }
+
+    internal fun matchesClass(clazz: Class<*>, hint: String?, verifier: ((Class<*>) -> Boolean)?): Boolean {
+        if (hint != null) {
+            val dotHint = hint.replace('/', '.')
+            if (!clazz.name.substringAfterLast('.').contains(dotHint) && !clazz.name.contains(dotHint)) return false
+        }
+        return verifier == null || runCatching { verifier(clazz) }.getOrDefault(false)
     }
 
     private fun openSnapshotLocked(path: String): NativeEngine.SourceSetSnapshot? {
@@ -164,13 +126,9 @@ object HostDexLookup {
         return try {
             val plan = ApkMetadataPlan.from(path, null, null, false, null)
             AndroidApkSources.open(plan, null, fdLimits).also { openedSources += it }.snapshot
-        } catch (e: UnsatisfiedLinkError) {
-            nativeUnavailable = true
-            XMLog.w { "DexMeguviz native unavailable: ${e.message}" }
-            null
         } catch (e: LinkageError) {
             nativeUnavailable = true
-            XMLog.w { "DexMeguviz linkage unavailable: ${e.message}" }
+            XMLog.w { "DexMeguviz native/linkage unavailable: ${e.message}" }
             null
         } catch (t: Throwable) {
             XMLog.w { "DexMeguviz open($path) failed: ${t.message}" }
@@ -178,34 +136,20 @@ object HostDexLookup {
         }
     }
 
-    private fun buildStamp(paths: List<String>): String {
-        if (paths.isEmpty()) return "unknown"
-        return paths.joinToString("|") { p ->
-            val f = File(p)
-            "${f.name}:${f.length()}:${f.lastModified()}"
-        }
-    }
+    private fun buildStamp(paths: List<String>): String =
+        if (paths.isEmpty()) "unknown" else paths.joinToString("|") { File(it).let { f -> "${f.name}:${f.length()}:${f.lastModified()}" } }
 
     private fun closeBridgeLocked() {
-        openedSources.forEach { runCatching { it.close() } }
+        openedSources.forEach { try { it.close() } catch (_: Throwable) {} }
         openedSources.clear()
     }
 
     internal fun dexOwnerToClassName(descriptor: String): String =
-        if (descriptor.startsWith("L") && descriptor.endsWith(";")) {
-            descriptor.substring(1, descriptor.length - 1).replace('/', '.')
-        } else {
-            descriptor.replace('/', '.')
-        }
+        if (descriptor.startsWith("L") && descriptor.endsWith(";")) descriptor.substring(1, descriptor.length - 1).replace('/', '.')
+        else descriptor.replace('/', '.')
 }
 
-/**
- * 基于 `DexMeguviz` QueryIR v1 的多分支规则：先限定包名前缀，落空时再按混淆/挪包特征全局扫描并经宿主反射特征校验。
- */
-data class DexClassRule(
-    val id: String,
-    val branches: List<Branch>,
-) {
+data class DexClassRule(val id: String, val branches: List<Branch>) {
     data class Branch(
         val packagePrefix: String? = null,
         val classNameContains: String? = null,
@@ -218,9 +162,7 @@ data class DexClassRule(
                 val prefix = if (pkg.startsWith("L")) pkg else "L${pkg.replace('.', '/')}/"
                 items += MethodPredicate.text(MethodTextField.OWNER, TextOperation.PREFIX, prefix)
             }
-            classNameContains?.let { token ->
-                items += MethodPredicate.text(MethodTextField.OWNER, TextOperation.CONTAINS, token.replace('$', '$'))
-            }
+            classNameContains?.let { items += MethodPredicate.text(MethodTextField.OWNER, TextOperation.CONTAINS, it) }
             items += predicates
             return when (items.size) {
                 0 -> MethodPredicate.constant(true)
@@ -230,11 +172,7 @@ data class DexClassRule(
         }
 
         fun toQueryIrJson(): String =
-            MethodQuery(
-                where = buildPredicate(),
-                intent = QueryIntent.ENUMERATE,
-                maxResults = 64,
-            ).toQueryIrJson()
+            MethodQuery(where = buildPredicate(), intent = QueryIntent.ENUMERATE, maxResults = 64).toQueryIrJson()
 
         fun toQueryIrBytes(): ByteArray = toQueryIrJson().toByteArray(Charsets.UTF_8)
     }
@@ -246,305 +184,94 @@ internal object DexHostQueries {
     private const val LAUNCHER_ICONS = "com.android.launcher3.icons"
     private const val MIUI_LAUNCHER_ICONS = "com.android.miui.launcher3x.icons"
 
-    val splashscreenContentDrawer = DexClassRule(
-        id = "splashscreenContentDrawer",
-        branches = listOf(
-            DexClassRule.Branch(
-                packagePrefix = SHELL_STARTINGSURFACE,
-                predicates = listOf(
-                    MethodPredicate.normalMethod(),
-                    MethodPredicate.text(MethodTextField.NAME, TextOperation.EXACT, "makeSplashScreenContentView"),
-                ),
-                verify = { it.findMethod { name = "getWindowAttrs"; parameterCount = 2 } != null },
-            ),
-            DexClassRule.Branch(
-                predicates = listOf(
-                    MethodPredicate.normalMethod(),
-                    MethodPredicate.text(MethodTextField.NAME, TextOperation.EXACT, "makeSplashScreenContentView"),
-                ),
-                verify = { it.findMethod { name = "getWindowAttrs"; parameterCount = 2 } != null },
-            ),
-        ),
+    private fun methodBranch(
+        methodName: String,
+        packagePrefix: String? = null,
+        classNameContains: String? = null,
+        paramCount: Int? = null,
+        verify: ((Class<*>) -> Boolean)? = null,
+    ) = DexClassRule.Branch(
+        packagePrefix = packagePrefix,
+        classNameContains = classNameContains,
+        predicates = buildList {
+            add(MethodPredicate.normalMethod())
+            add(MethodPredicate.text(MethodTextField.NAME, TextOperation.EXACT, methodName))
+            if (paramCount != null) add(MethodPredicate.parameterCount(paramCount.toLong()))
+        },
+        verify = verify,
     )
 
-    val immobileIconDrawable = DexClassRule(
-        id = "immobileIconDrawable",
-        branches = listOf(
-            DexClassRule.Branch(
-                packagePrefix = SHELL_STARTINGSURFACE,
-                predicates = listOf(
-                    MethodPredicate.normalMethod(),
-                    MethodPredicate.text(MethodTextField.NAME, TextOperation.EXACT, "preDrawIcon"),
-                ),
-            ),
-            DexClassRule.Branch(
-                classNameContains = "IconDrawable",
-                predicates = listOf(
-                    MethodPredicate.normalMethod(),
-                    MethodPredicate.text(MethodTextField.NAME, TextOperation.EXACT, "preDrawIcon"),
-                ),
-            ),
-        ),
-    )
+    private fun innerToken(outerName: String?) = outerName?.let { "${it.replace('.', '/')}$" }
 
-    fun startingWindowViewBuilder(outerName: String?): DexClassRule {
-        val ownerToken = outerName?.let { "${it.replace('.', '/')}$" }
-        return DexClassRule(
-            id = "startingWindowViewBuilder",
-            branches = listOf(
-                DexClassRule.Branch(
-                    packagePrefix = SHELL_STARTINGSURFACE,
-                    classNameContains = ownerToken,
-                    predicates = listOf(
-                        MethodPredicate.normalMethod(),
-                        MethodPredicate.text(MethodTextField.NAME, TextOperation.EXACT, "createIconDrawable"),
-                    ),
-                ),
-                DexClassRule.Branch(
-                    classNameContains = "ViewBuilder",
-                    predicates = listOf(
-                        MethodPredicate.normalMethod(),
-                        MethodPredicate.text(MethodTextField.NAME, TextOperation.EXACT, "createIconDrawable"),
-                    ),
-                ),
-            ),
-        )
-    }
+    val splashscreenContentDrawer = DexClassRule("splashscreenContentDrawer", listOf(
+        methodBranch("makeSplashScreenContentView", SHELL_STARTINGSURFACE) { it.findMethod { name = "getWindowAttrs"; parameterCount { c -> c >= 2 } } != null },
+        methodBranch("makeSplashScreenContentView") { it.findMethod { name = "getWindowAttrs"; parameterCount { c -> c >= 2 } } != null },
+    ))
 
-    fun iconColor(outerName: String?): DexClassRule {
-        val ownerToken = outerName?.let { "${it.replace('.', '/')}$" }
-        return DexClassRule(
-            id = "iconColor",
-            branches = listOf(
-                DexClassRule.Branch(
-                    packagePrefix = SHELL_STARTINGSURFACE,
-                    classNameContains = ownerToken ?: "IconColor",
-                    predicates = listOf(MethodPredicate.constructor()),
-                    verify = { it.simpleName.contains("IconColor") },
-                ),
-                DexClassRule.Branch(
-                    classNameContains = "IconColor",
-                    predicates = listOf(MethodPredicate.constructor()),
-                ),
-            ),
-        )
-    }
+    val immobileIconDrawable = DexClassRule("immobileIconDrawable", listOf(
+        methodBranch("preDrawIcon", SHELL_STARTINGSURFACE),
+        methodBranch("preDrawIcon", classNameContains = "IconDrawable"),
+    ))
 
-    val baseIconFactory = DexClassRule(
-        id = "baseIconFactory",
-        branches = listOf(
-            // Android 16 QPR2 / Android 17 Kotlin BaseIconFactory（含 R8 内联 createScaledBitmap 后仅保留 createBadgedIconBitmap 的构建）
-            DexClassRule.Branch(
-                packagePrefix = MIUI_LAUNCHER_ICONS,
-                predicates = listOf(
-                    MethodPredicate.normalMethod(),
-                    MethodPredicate.text(MethodTextField.NAME, TextOperation.EXACT, "createBadgedIconBitmap"),
-                ),
-                verify = { SplashIconFactoryResolver.hasBaseIconFactoryMethod(it) },
-            ),
-            DexClassRule.Branch(
-                packagePrefix = LAUNCHER_ICONS,
-                predicates = listOf(
-                    MethodPredicate.normalMethod(),
-                    MethodPredicate.text(MethodTextField.NAME, TextOperation.EXACT, "createBadgedIconBitmap"),
-                ),
-                verify = { SplashIconFactoryResolver.hasBaseIconFactoryMethod(it) },
-            ),
-            DexClassRule.Branch(
-                classNameContains = "IconFactory",
-                predicates = listOf(
-                    MethodPredicate.normalMethod(),
-                    MethodPredicate.text(MethodTextField.NAME, TextOperation.EXACT, "createScaledBitmap"),
-                ),
-                verify = { SplashIconFactoryResolver.hasBaseIconFactoryMethod(it) },
-            ),
-            DexClassRule.Branch(
-                classNameContains = "IconFactory",
-                predicates = listOf(
-                    MethodPredicate.normalMethod(),
-                    MethodPredicate.text(MethodTextField.NAME, TextOperation.EXACT, "createBadgedIconBitmap"),
-                ),
-                verify = { SplashIconFactoryResolver.hasBaseIconFactoryMethod(it) },
-            ),
-            // Android 12–16 QPR1 Java BaseIconFactory
-            DexClassRule.Branch(
-                packagePrefix = LAUNCHER_ICONS,
-                predicates = listOf(
-                    MethodPredicate.normalMethod(),
-                    MethodPredicate.text(MethodTextField.NAME, TextOperation.EXACT, "normalizeAndWrapToAdaptiveIcon"),
-                ),
-                verify = { it.findMethod { name = "createIconBitmap" } != null },
-            ),
-            DexClassRule.Branch(
-                classNameContains = "IconFactory",
-                predicates = listOf(
-                    MethodPredicate.normalMethod(),
-                    MethodPredicate.text(MethodTextField.NAME, TextOperation.EXACT, "createIconBitmap"),
-                ),
-                verify = { SplashIconFactoryResolver.hasBaseIconFactoryMethod(it) },
-            ),
-        ),
-    )
+    fun startingWindowViewBuilder(outerName: String?) = DexClassRule("startingWindowViewBuilder", listOf(
+        methodBranch("createIconDrawable", SHELL_STARTINGSURFACE, innerToken(outerName)),
+        methodBranch("createIconDrawable", classNameContains = "ViewBuilder"),
+    ))
 
-    val iconProvider = DexClassRule(
-        id = "iconProvider",
-        branches = listOf(
-            DexClassRule.Branch(
-                packagePrefix = MIUI_LAUNCHER_ICONS,
-                predicates = listOf(
-                    MethodPredicate.normalMethod(),
-                    MethodPredicate.text(MethodTextField.NAME, TextOperation.EXACT, "getIcon"),
-                    MethodPredicate.parameterCount(2),
-                ),
-                verify = { SplashIconFactoryResolver.hasGetIconMethod(it) },
-            ),
-            DexClassRule.Branch(
-                packagePrefix = LAUNCHER_ICONS,
-                predicates = listOf(
-                    MethodPredicate.normalMethod(),
-                    MethodPredicate.text(MethodTextField.NAME, TextOperation.EXACT, "getIcon"),
-                    MethodPredicate.parameterCount(2),
-                ),
-                verify = { SplashIconFactoryResolver.hasGetIconMethod(it) },
-            ),
-            DexClassRule.Branch(
-                classNameContains = "IconProvider",
-                predicates = listOf(
-                    MethodPredicate.normalMethod(),
-                    MethodPredicate.text(MethodTextField.NAME, TextOperation.EXACT, "getIcon"),
-                    MethodPredicate.parameterCount(2),
-                ),
-                verify = { SplashIconFactoryResolver.hasGetIconMethod(it) },
-            ),
-        ),
-    )
+    fun iconColor(outerName: String?) = DexClassRule("iconColor", listOf(
+        DexClassRule.Branch(SHELL_STARTINGSURFACE, innerToken(outerName) ?: "IconColor", listOf(MethodPredicate.constructor())) { it.simpleName.contains("IconColor") },
+        DexClassRule.Branch(classNameContains = "IconColor", predicates = listOf(MethodPredicate.constructor())),
+    ))
 
-    val shellTaskOrganizer = DexClassRule(
-        id = "shellTaskOrganizer",
-        branches = listOf(
-            DexClassRule.Branch(
-                packagePrefix = SHELL_PKG,
-                predicates = listOf(
-                    MethodPredicate.normalMethod(),
-                    MethodPredicate.text(MethodTextField.NAME, TextOperation.EXACT, "removeStartingWindow"),
-                ),
-            ),
-            DexClassRule.Branch(
-                classNameContains = "TaskOrganizer",
-                predicates = listOf(
-                    MethodPredicate.normalMethod(),
-                    MethodPredicate.text(MethodTextField.NAME, TextOperation.EXACT, "removeStartingWindow"),
-                ),
-            ),
-        ),
-    )
+    val baseIconFactory = DexClassRule("baseIconFactory", listOf(
+        methodBranch("createBadgedIconBitmap", MIUI_LAUNCHER_ICONS, verify = SplashIconFactoryResolver::hasBaseIconFactoryMethod),
+        methodBranch("createBadgedIconBitmap", LAUNCHER_ICONS, verify = SplashIconFactoryResolver::hasBaseIconFactoryMethod),
+        methodBranch("createScaledBitmap", classNameContains = "IconFactory", verify = SplashIconFactoryResolver::hasBaseIconFactoryMethod),
+        methodBranch("createBadgedIconBitmap", classNameContains = "IconFactory", verify = SplashIconFactoryResolver::hasBaseIconFactoryMethod),
+        methodBranch("normalizeAndWrapToAdaptiveIcon", LAUNCHER_ICONS) { it.findMethod { name = "createIconBitmap" } != null },
+        methodBranch("createIconBitmap", classNameContains = "IconFactory", verify = SplashIconFactoryResolver::hasBaseIconFactoryMethod),
+    ))
 
-    val oplusStartingWindowManager = DexClassRule(
-        id = "oplusStartingWindowManager",
-        branches = listOf(
-            DexClassRule.Branch(
-                packagePrefix = SHELL_STARTINGSURFACE,
-                predicates = listOf(
-                    MethodPredicate.normalMethod(),
-                    MethodPredicate.text(MethodTextField.NAME, TextOperation.EXACT, "setContentViewBackground"),
-                ),
-                verify = { it.findMethod { name = "getWindowAttrsIfPresent" } != null },
-            ),
-            DexClassRule.Branch(
-                predicates = listOf(
-                    MethodPredicate.normalMethod(),
-                    MethodPredicate.text(MethodTextField.NAME, TextOperation.EXACT, "setContentViewBackground"),
-                ),
-                verify = { it.findMethod { name = "getWindowAttrsIfPresent" } != null },
-            ),
-        ),
-    )
+    val iconProvider = DexClassRule("iconProvider", listOf(
+        methodBranch("getIcon", MIUI_LAUNCHER_ICONS, paramCount = 2, verify = SplashIconFactoryResolver::hasGetIconMethod),
+        methodBranch("getIcon", LAUNCHER_ICONS, paramCount = 2, verify = SplashIconFactoryResolver::hasGetIconMethod),
+        methodBranch("getIcon", classNameContains = "IconProvider", paramCount = 2, verify = SplashIconFactoryResolver::hasGetIconMethod),
+    ))
 
-    val activityRecord = DexClassRule(
-        id = "activityRecord",
-        branches = listOf(
-            DexClassRule.Branch(
-                packagePrefix = "com.android.server.wm",
-                predicates = listOf(
-                    MethodPredicate.normalMethod(),
-                    MethodPredicate.text(MethodTextField.NAME, TextOperation.EXACT, "validateStartingWindowTheme"),
-                    MethodPredicate.parameterCount(3),
-                ),
-                verify = { it.findMethod { name = "showStartingWindow"; parameterCount = 7 } != null },
-            ),
-        ),
-    )
+    val shellTaskOrganizer = DexClassRule("shellTaskOrganizer", listOf(
+        methodBranch("removeStartingWindow", SHELL_PKG),
+        methodBranch("removeStartingWindow", classNameContains = "TaskOrganizer"),
+    ))
 
-    val estimateTaskBackgroundColor = DexClassRule(
-        id = "estimateTaskBackgroundColor",
-        branches = listOf(
-            DexClassRule.Branch(
-                packagePrefix = SHELL_STARTINGSURFACE,
-                predicates = listOf(
-                    MethodPredicate.normalMethod(),
-                    MethodPredicate.text(MethodTextField.NAME, TextOperation.EXACT, "estimateTaskBackgroundColor"),
-                    MethodPredicate.parameterCount(1),
-                ),
-            ),
-            DexClassRule.Branch(
-                predicates = listOf(
-                    MethodPredicate.normalMethod(),
-                    MethodPredicate.text(MethodTextField.NAME, TextOperation.EXACT, "estimateTaskBackgroundColor"),
-                    MethodPredicate.parameterCount(1),
-                ),
-            ),
-        ),
-    )
+    val oplusStartingWindowManager = DexClassRule("oplusStartingWindowManager", listOf(
+        methodBranch("setContentViewBackground", SHELL_STARTINGSURFACE) { it.findMethod { name = "getWindowAttrsIfPresent" } != null },
+        methodBranch("setContentViewBackground") { it.findMethod { name = "getWindowAttrsIfPresent" } != null },
+    ))
 
-    val startingSurfaceBgColor = DexClassRule(
-        id = "startingSurfaceBgColor",
-        branches = listOf(
-            DexClassRule.Branch(
-                packagePrefix = SHELL_STARTINGSURFACE,
-                predicates = listOf(
-                    MethodPredicate.normalMethod(),
-                    MethodPredicate.text(MethodTextField.NAME, TextOperation.EXACT, "getBackgroundColor"),
-                    MethodPredicate.parameterCount(1),
-                ),
-            ),
-            DexClassRule.Branch(
-                classNameContains = "Starting",
-                predicates = listOf(
-                    MethodPredicate.normalMethod(),
-                    MethodPredicate.text(MethodTextField.NAME, TextOperation.EXACT, "getBackgroundColor"),
-                    MethodPredicate.parameterCount(1),
-                ),
-            ),
-        ),
-    )
+    val activityRecord = DexClassRule("activityRecord", listOf(
+        methodBranch("validateStartingWindowTheme", "com.android.server.wm", paramCount = 3) {
+            it.findMethod { name = "showStartingWindow"; parameterCount { c -> c >= 5 } } != null
+        },
+        methodBranch("validateStartingWindowTheme", "com.android.server.wm") {
+            it.findMethod { name = "showStartingWindow"; parameterCount { c -> c >= 5 } } != null
+        },
+    ))
 
-    fun preloadData(outerName: String?): DexClassRule {
-        val ownerToken = outerName?.let { "${it.replace('.', '/')}$" }
-        return DexClassRule(
-            id = "preloadData",
-            branches = listOf(
-                DexClassRule.Branch(
-                    packagePrefix = SHELL_STARTINGSURFACE,
-                    classNameContains = ownerToken,
-                    predicates = listOf(
-                        MethodPredicate.normalMethod(),
-                        MethodPredicate.text(MethodTextField.NAME, TextOperation.EXACT, "canUseContext"),
-                        MethodPredicate.parameterCount(2),
-                    ),
-                ),
-                DexClassRule.Branch(
-                    classNameContains = "Preload",
-                    predicates = listOf(
-                        MethodPredicate.normalMethod(),
-                        MethodPredicate.text(MethodTextField.NAME, TextOperation.EXACT, "canUseContext"),
-                        MethodPredicate.parameterCount(2),
-                    ),
-                ),
-            ),
-        )
-    }
+    val estimateTaskBackgroundColor = DexClassRule("estimateTaskBackgroundColor", listOf(
+        methodBranch("estimateTaskBackgroundColor", SHELL_STARTINGSURFACE, paramCount = 1),
+        methodBranch("estimateTaskBackgroundColor", paramCount = 1),
+    ))
 
-    /** 供单测校验全部静态 QueryIR v1 规则可正常编译 */
+    val startingSurfaceBgColor = DexClassRule("startingSurfaceBgColor", listOf(
+        methodBranch("getBackgroundColor", SHELL_STARTINGSURFACE, paramCount = 1),
+        methodBranch("getBackgroundColor", classNameContains = "Starting", paramCount = 1),
+    ))
+
+    fun preloadData(outerName: String?) = DexClassRule("preloadData", listOf(
+        methodBranch("canUseContext", SHELL_STARTINGSURFACE, innerToken(outerName), paramCount = 2),
+        methodBranch("canUseContext", classNameContains = "Preload", paramCount = 2),
+    ))
+
     internal fun allStaticRules(): List<DexClassRule> = listOf(
         splashscreenContentDrawer,
         immobileIconDrawable,
@@ -593,7 +320,5 @@ private class StampCache(private val file: File, stamp: String) {
         }
     }
 
-    private companion object {
-        const val STAMP_KEY = "__stamp"
-    }
+    private companion object { const val STAMP_KEY = "__stamp" }
 }

@@ -45,7 +45,7 @@ internal object IconCacheClient {
      * 应在注入完成后的后台线程调用一次。
      */
     fun prewarm(context: Context) {
-        runCatching { context.contentResolver.getType(IconCacheProvider.uriFor("", 0)) }
+        try { context.contentResolver.getType(IconCacheProvider.uriFor("", 0)) } catch (_: Throwable) {}
     }
 
     /**

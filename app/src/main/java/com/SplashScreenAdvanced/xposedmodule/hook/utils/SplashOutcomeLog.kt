@@ -9,7 +9,7 @@ internal class OnceKeys(private val capacity: Int = 256) {
     @Synchronized
     fun firstTime(key: String): Boolean {
         if (!keys.add(key)) return false
-        if (keys.size > capacity) keys.iterator().apply { next(); remove() }
+        if (keys.size > capacity) keys.remove(keys.first())
         return true
     }
 }

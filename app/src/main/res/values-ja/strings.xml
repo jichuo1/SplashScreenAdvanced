@@ -77,7 +77,7 @@
     <string name="add_icon_blur_bg">縮小したアイコンにぼかし背景を追加</string>
     <string name="replace_icon_tips">このオプションを有効にすると、Splash Screen のアイコンをテーマに合わせられます。多くのテーマアイコンは解像度が低く、拡大するとぼやけます。</string>
     <string name="icon_enhance">アイコン画質強化</string>
-    <string name="icon_enhance_tips">最終表示サイズでアイコンを再ラスタライズし、ビットマップアイコンを高品質にリサンプリングします。システム標準の拡大によるぼやけやジャギーを解消します。レベルが高いほどシャープ化が強くなり、処理時間も少し増えます。</string>
+    <string name="icon_enhance_tips">最終表示サイズでエッジ指向アンチエイリアスと適応型シャープ化を実行し、上位レベルではベクターやアダプティブアイコンに 2× SSAA を適用して拡大時のぼやけとジャギーを解消します。標準は自然で軽量、高品質は輪郭を鮮明に整え、最高は低解像度ビットマップを 2 段階で再構成します。</string>
     <string name="icon_enhance_off">オフ</string>
     <string name="icon_enhance_standard">標準</string>
     <string name="icon_enhance_high">高品質</string>

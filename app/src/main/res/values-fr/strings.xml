@@ -77,7 +77,7 @@
     <string name="add_icon_blur_bg">Ajouter un arrière-plan flou à l\'icône réduite</string>
     <string name="replace_icon_tips">Avec cette option, l\'icône du Splash Screen peut suivre le thème. La plupart des icônes de thème sont en basse résolution et deviennent floues une fois agrandies.</string>
     <string name="icon_enhance">Amélioration de la qualité de l\'icône</string>
-    <string name="icon_enhance_tips">Re-rasterise les icônes à la taille d\'affichage finale et rééchantillonne les icônes bitmap en haute qualité, éliminant le flou et le crénelage dus à l\'agrandissement système. Les niveaux élevés accentuent davantage mais prennent un peu plus de temps.</string>
+    <string name="icon_enhance_tips">Rééchantillonne les icônes à la taille finale avec anticrénelage dirigé par les contours et netteté adaptative, plus SSAA 2× pour les icônes vectorielles et adaptatives aux niveaux élevés. Standard reste discret, Élevé lisse visiblement le crénelage et Ultra effectue une reconstruction en deux étapes pour les bitmaps basse résolution.</string>
     <string name="icon_enhance_off">Désactivé</string>
     <string name="icon_enhance_standard">Standard</string>
     <string name="icon_enhance_high">Haute qualité</string>

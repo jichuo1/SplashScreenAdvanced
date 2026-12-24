@@ -1,10 +1,11 @@
-// ncnn 超分 JNI 桥
+// ncnn 超分 JNI 桥（仅离线超分工厂 IconScanService 使用，不进 SystemUI）
+// 模型: waifu2x upconv_7_anime_style_art_rgb scale2.0x (MIT), Input1 -> Eltwise4 (0-255 straight RGB)
 //
-// 只服务离线超分工厂(IconScanService), 不进 SystemUI 进程。
-// 模型: waifu2x upconv_7_anime_style_art_rgb scale2.0x (MIT), 输入 blob "Input1",
-// 输出 blob "Eltwise4", 固定 2x 上采样, 输入像素域为 0-255 RGB(不归一化)。
-//
-// 编译: 见同目录 build-srncnn.cmd —— 直接调 NDK clang++, 不依赖 CMake/ndk-build。
+// 升级要点：
+// 1. 透明边缘多趟 RGB 外扩（Color Bleeding）：消除透明轮廓附近被填黑引发的黑边/锯齿振铃；
+// 2. Alpha 通道采用抗振铃边缘感知 2x 上采样（Catmull-Rom + 局部 2x2 min/max 钳位 + 梯度斜向平滑），
+//    消除图标外轮廓阶梯锯齿与过冲光晕；
+// 3. 16KB 页对齐编译（-Wl,-z,max-page-size=16384），适配 Android 15–18+。
 
 #include <jni.h>
 #include <android/asset_manager_jni.h>
@@ -42,13 +43,125 @@ void releaseLocked() {
     g_vulkan = false;
 }
 
+// 4 趟透明边缘颜色外扩：将不透明邻居的 RGB 平滑扩散到透明像素，防止卷积网络在边缘采样纯黑 (0,0,0)
+void bleedTransparentRgb(std::vector<unsigned char>& rgb, std::vector<unsigned char>& validMask, int w, int h) {
+    std::vector<unsigned char> nextRgb(rgb);
+    std::vector<unsigned char> nextMask(validMask);
+    static constexpr int dx[8] = {-1, 0, 1, -1, 1, -1, 0, 1};
+    static constexpr int dy[8] = {-1, -1, -1, 0, 0, 1, 1, 1};
+    static constexpr int wt[8] = {1, 2, 1, 2, 2, 1, 2, 1};
+
+    for (int pass = 0; pass < 4; ++pass) {
+        bool anyFilled = false;
+        for (int y = 0; y < h; ++y) {
+            for (int x = 0; x < w; ++x) {
+                const size_t idx = (size_t)y * w + x;
+                if (validMask[idx]) continue;
+                int sumR = 0, sumG = 0, sumB = 0, sumW = 0;
+                for (int k = 0; k < 8; ++k) {
+                    const int nx = x + dx[k];
+                    const int ny = y + dy[k];
+                    if (nx < 0 || nx >= w || ny < 0 || ny >= h) continue;
+                    const size_t nidx = (size_t)ny * w + nx;
+                    if (!validMask[nidx]) continue;
+                    const int wgt = wt[k];
+                    sumR += rgb[nidx * 3 + 0] * wgt;
+                    sumG += rgb[nidx * 3 + 1] * wgt;
+                    sumB += rgb[nidx * 3 + 2] * wgt;
+                    sumW += wgt;
+                }
+                if (sumW > 0) {
+                    nextRgb[idx * 3 + 0] = (unsigned char)((sumR + sumW / 2) / sumW);
+                    nextRgb[idx * 3 + 1] = (unsigned char)((sumG + sumW / 2) / sumW);
+                    nextRgb[idx * 3 + 2] = (unsigned char)((sumB + sumW / 2) / sumW);
+                    nextMask[idx] = 1;
+                    anyFilled = true;
+                }
+            }
+        }
+        rgb.swap(nextRgb);
+        validMask.swap(nextMask);
+        if (!anyFilled) break;
+        if (pass < 3) {
+            nextRgb = rgb;
+            nextMask = validMask;
+        }
+    }
+}
+
+inline float catmullRom(float x) {
+    const float ax = std::fabs(x);
+    if (ax < 1.0f) return (1.5f * ax - 2.5f) * ax * ax + 1.0f;
+    if (ax < 2.0f) return ((-0.5f * ax + 2.5f) * ax - 4.0f) * ax + 2.0f;
+    return 0.0f;
+}
+
+inline float sampleAlpha(const std::vector<float>& src, int w, int h, int x, int y) {
+    const int cx = std::max(0, std::min(w - 1, x));
+    const int cy = std::max(0, std::min(h - 1, y));
+    return src[(size_t)cy * w + cx];
+}
+
+// 边缘定向 + 抗振铃 2x Alpha 上采样：沿斜边切线插值，并用局部 2x2 极值钳位消除轮廓毛刺与振铃
+void upscaleAlphaEdgeAware2x(const std::vector<float>& src, int w, int h, std::vector<unsigned char>& dst) {
+    const int w2 = w * 2;
+    const int h2 = h * 2;
+    dst.resize((size_t)w2 * (size_t)h2);
+
+    for (int y2 = 0; y2 < h2; ++y2) {
+        const float sy = (y2 + 0.5f) * 0.5f - 0.5f;
+        const int by = (int)std::floor(sy);
+        const float fy = sy - by;
+        float wy[4];
+        for (int j = 0; j < 4; ++j) wy[j] = catmullRom((j - 1) - fy);
+
+        for (int x2 = 0; x2 < w2; ++x2) {
+            const float sx = (x2 + 0.5f) * 0.5f - 0.5f;
+            const int bx = (int)std::floor(sx);
+            const float fx = sx - bx;
+            float wx[4];
+            for (int i = 0; i < 4; ++i) wx[i] = catmullRom((i - 1) - fx);
+
+            // 4x4 Catmull-Rom + 局部 2x2 防振铃范围
+            float bicubic = 0.0f;
+            float wsum = 0.0f;
+            const float p00 = sampleAlpha(src, w, h, bx, by);
+            const float p10 = sampleAlpha(src, w, h, bx + 1, by);
+            const float p01 = sampleAlpha(src, w, h, bx, by + 1);
+            const float p11 = sampleAlpha(src, w, h, bx + 1, by + 1);
+            const float lo = std::min(std::min(p00, p10), std::min(p01, p11));
+            const float hi = std::max(std::max(p00, p10), std::max(p01, p11));
+
+            for (int j = 0; j < 4; ++j) {
+                for (int i = 0; i < 4; ++i) {
+                    const float wt = wx[i] * wy[j];
+                    bicubic += sampleAlpha(src, w, h, bx - 1 + i, by - 1 + j) * wt;
+                    wsum += wt;
+                }
+            }
+            if (wsum != 0.0f) bicubic /= wsum;
+            bicubic = std::max(lo, std::min(hi, bicubic));
+
+            // 对角边缘定向修正（消除 45° 透明轮廓阶梯锯齿）
+            const float dMain = std::fabs(p00 - p11);
+            const float dAnti = std::fabs(p10 - p01);
+            const float diff = std::fabs(dMain - dAnti);
+            float outVal = bicubic;
+            if (diff > 18.0f) {
+                const float diagEst = (dMain < dAnti)
+                    ? (p00 * (1.0f - (fx + fy) * 0.5f) + p11 * ((fx + fy) * 0.5f))
+                    : (p10 * ((fx + (1.0f - fy)) * 0.5f) + p01 * (((1.0f - fx) + fy) * 0.5f));
+                const float blend = std::min(0.65f, (diff - 18.0f) / 140.0f);
+                outVal = bicubic * (1.0f - blend) + diagEst * blend;
+            }
+            const int a = outVal <= 0.0f ? 0 : (outVal >= 255.0f ? 255 : (int)std::lround(outVal));
+            dst[(size_t)y2 * w2 + x2] = (unsigned char)a;
+        }
+    }
+}
+
 } // namespace
 
-/**
- * 初始化: 创建 Vulkan 实例(可用时) → 加载 param/bin。
- *
- * @return 1 = Vulkan 就绪; 2 = 仅 CPU 可用; 负数 = 失败
- */
 extern "C" JNIEXPORT jint JNICALL
 Java_com_SplashScreenAdvanced_xposedmodule_utils_sr_NcnnSr_nativeInit(
     JNIEnv* env, jclass, jobject assetManager, jstring paramPath, jstring binPath) {
@@ -78,7 +191,7 @@ Java_com_SplashScreenAdvanced_xposedmodule_utils_sr_NcnnSr_nativeInit(
     }
 
     ncnn::Net* net = new ncnn::Net();
-    net->opt.num_threads = ncnn::get_big_cpu_count();
+    net->opt.num_threads = std::max(1, ncnn::get_big_cpu_count());
     if (vulkan) {
         net->opt.use_vulkan_compute = 1;
         net->set_vulkan_device(ncnn::get_default_gpu_index());
@@ -101,14 +214,6 @@ Java_com_SplashScreenAdvanced_xposedmodule_utils_sr_NcnnSr_nativeInit(
     return ret;
 }
 
-/**
- * 单发 2x 超分: src(任意尺寸) → dst(恰好 2w x 2h)。
- * 尺寸不符/推理失败返回 false, 调用方走重采样兜底。
- *
- * alpha 语义: Bitmap ARGB_8888 是预乘域, 网络训练域是 straight-alpha RGB,
- * 因此输入先解预乘, 输出合并时重新预乘; alpha 通道独立做双三次放大
- * (与 waifu2x-ncnn-vulkan 的 alpha 策略一致)。
- */
 extern "C" JNIEXPORT jboolean JNICALL
 Java_com_SplashScreenAdvanced_xposedmodule_utils_sr_NcnnSr_nativeEnhance(
     JNIEnv* env, jclass, jobject srcBmp, jobject dstBmp) {
@@ -124,8 +229,11 @@ Java_com_SplashScreenAdvanced_xposedmodule_utils_sr_NcnnSr_nativeEnhance(
         return JNI_FALSE;
 
     const int w = (int)si.width, h = (int)si.height;
+    if (w <= 0 || h <= 0 || w > 4096 || h > 4096)
+        return JNI_FALSE;
     const int w2 = w * 2, h2 = h * 2;
-    if (w <= 0 || h <= 0 || (int)di.width != w2 || (int)di.height != h2)
+    if ((int)di.width != w2 || (int)di.height != h2 ||
+        si.stride < (uint32_t)w * 4u || di.stride < (uint32_t)w2 * 4u)
         return JNI_FALSE;
 
     void* srcPixels = nullptr;
@@ -139,23 +247,23 @@ Java_com_SplashScreenAdvanced_xposedmodule_utils_sr_NcnnSr_nativeEnhance(
 
     const size_t npix = (size_t)w * (size_t)h;
     std::vector<unsigned char> rgba(npix * 4);
-    for (int y = 0; y < h; y++)
+    for (int y = 0; y < h; ++y) {
         std::memcpy(rgba.data() + (size_t)y * w * 4,
                     (const unsigned char*)srcPixels + (size_t)y * si.stride, (size_t)w * 4);
+    }
 
-    // 解预乘 → straight RGB + alpha 单通道浮点图
-    std::vector<unsigned char> rgb(npix * 3);
-    ncnn::Mat aMat(w, h, 1);
-    {
-        float* ap = aMat;
-        for (size_t i = 0; i < npix; i++) {
-            const unsigned char* s = rgba.data() + i * 4;
-            unsigned char* d = rgb.data() + i * 3;
-            const unsigned int a = s[3];
-            ap[i] = (float)a;
-            if (a == 0) {
-                d[0] = d[1] = d[2] = 0;
-            } else if (a == 255) {
+    // 解预乘 → straight RGB + 有效像素掩码 + 浮点 Alpha
+    std::vector<unsigned char> rgb(npix * 3, 0);
+    std::vector<unsigned char> validMask(npix, 0);
+    std::vector<float> alphaSrc(npix, 0.0f);
+    for (size_t i = 0; i < npix; ++i) {
+        const unsigned char* s = rgba.data() + i * 4;
+        unsigned char* d = rgb.data() + i * 3;
+        const unsigned int a = s[3];
+        alphaSrc[i] = (float)a;
+        if (a >= 8) {
+            validMask[i] = 1;
+            if (a == 255) {
                 d[0] = s[0]; d[1] = s[1]; d[2] = s[2];
             } else {
                 d[0] = (unsigned char)std::min(255u, (s[0] * 255u + a / 2) / a);
@@ -164,6 +272,7 @@ Java_com_SplashScreenAdvanced_xposedmodule_utils_sr_NcnnSr_nativeEnhance(
             }
         }
     }
+    bleedTransparentRgb(rgb, validMask, w, h);
 
     ncnn::Mat in = ncnn::Mat::from_pixels(rgb.data(), ncnn::Mat::PIXEL_RGB, w, h);
     ncnn::Mat out;
@@ -176,31 +285,29 @@ Java_com_SplashScreenAdvanced_xposedmodule_utils_sr_NcnnSr_nativeEnhance(
     ok = ok && out.c == 3 && out.w == w2 && out.h == h2;
 
     if (ok) {
-        ncnn::Mat a2;
-        ncnn::resize_bicubic(aMat, a2, w2, h2);
-        ok = a2.w == w2 && a2.h == h2;
-        if (ok) {
-            std::vector<unsigned char> outRgba((size_t)w2 * h2 * 4);
-            out.to_pixels(outRgba.data(), ncnn::Mat::PIXEL_RGB2RGBA); // alpha 暂为 255
-            const float* ap2 = a2;
-            const size_t npix2 = (size_t)w2 * h2;
-            for (size_t i = 0; i < npix2; i++) {
-                float av = ap2[i];
-                int a = av < 0.f ? 0 : (av > 255.f ? 255 : (int)lroundf(av));
-                unsigned char* px = outRgba.data() + i * 4;
-                if (a <= 0) {
-                    px[0] = px[1] = px[2] = px[3] = 0;
-                } else {
-                    // 重新预乘回 Bitmap 域
-                    px[0] = (unsigned char)((px[0] * a + 127) / 255);
-                    px[1] = (unsigned char)((px[1] * a + 127) / 255);
-                    px[2] = (unsigned char)((px[2] * a + 127) / 255);
-                    px[3] = (unsigned char)a;
-                }
+        std::vector<unsigned char> alpha2;
+        upscaleAlphaEdgeAware2x(alphaSrc, w, h, alpha2);
+
+        const size_t npix2 = (size_t)w2 * (size_t)h2;
+        std::vector<unsigned char> outRgba(npix2 * 4);
+        out.to_pixels(outRgba.data(), ncnn::Mat::PIXEL_RGB2RGBA);
+        for (size_t i = 0; i < npix2; ++i) {
+            const int a = alpha2[i];
+            unsigned char* px = outRgba.data() + i * 4;
+            if (a <= 0) {
+                px[0] = px[1] = px[2] = px[3] = 0;
+            } else if (a == 255) {
+                px[3] = 255;
+            } else {
+                px[0] = (unsigned char)((px[0] * a + 127) / 255);
+                px[1] = (unsigned char)((px[1] * a + 127) / 255);
+                px[2] = (unsigned char)((px[2] * a + 127) / 255);
+                px[3] = (unsigned char)a;
             }
-            for (int y = 0; y < h2; y++)
-                std::memcpy((unsigned char*)dstPixels + (size_t)y * di.stride,
-                            outRgba.data() + (size_t)y * w2 * 4, (size_t)w2 * 4);
+        }
+        for (int y = 0; y < h2; ++y) {
+            std::memcpy((unsigned char*)dstPixels + (size_t)y * di.stride,
+                        outRgba.data() + (size_t)y * w2 * 4, (size_t)w2 * 4);
         }
     }
 

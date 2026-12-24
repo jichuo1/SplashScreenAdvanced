@@ -221,6 +221,7 @@ dependencies {
 
     implementation(libs.meguviz.hook.api)
     implementation(libs.meguviz.hook.core)
+    implementation(libs.meguviz.hook.dsl)
     implementation(libs.meguviz.hook.ref.bridge)
     implementation(libs.meguviz.hook.dex.bridge)
     implementation(libs.meguviz.hook.backend101)

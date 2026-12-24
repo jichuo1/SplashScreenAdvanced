@@ -152,6 +152,9 @@ class ReleaseUpdateGateTest {
             "https://evil.com/jichuo1/SplashScreenAdvanced/releases/tag/v1.0.3",
             "https://github.com/jichuo1/SplashScreenAdvanced",
             "https://user:pw@github.com/jichuo1/SplashScreenAdvanced/releases/tag/v1.0.3",
+            "https://github.com/jichuo1/SplashScreenAdvanced/releases/../../../other/repo/releases/tag/v1.0.3",
+            "https://github.com/jichuo1/SplashScreenAdvanced/releases/%2e%2e/evil",
+            "https://github.com/jichuo1/SplashScreenAdvanced/releases/tag\\v1.0.3",
             "not a url",
         ).forEach { url ->
             try {

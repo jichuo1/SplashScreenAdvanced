@@ -1,104 +1,63 @@
 package com.SplashScreenAdvanced.xposedmodule.utils.update
 
-/** GitHub Release Markdown 在进入 Android 排版层前的有界、纯文本预处理。 */
+/** GitHub Release Markdown 有界纯文本预处理（控制字符过滤、安全截断与围栏闭合补齐）。 */
 internal object ReleaseNotesSourcePolicy {
     internal const val MAX_MARKDOWN_LENGTH = 32 * 1024
+    private const val MIN_LIMIT_LENGTH = 64
 
-    data class Result(
-        val markdown: String,
-        val truncated: Boolean
-    )
+    data class Result(val markdown: String, val truncated: Boolean)
+    private data class Fence(val character: Char, val length: Int, val hasTrailingContent: Boolean)
 
-    fun prepare(
-        raw: String,
-        maxLength: Int = MAX_MARKDOWN_LENGTH
-    ): Result {
+    fun prepare(raw: String, maxLength: Int = MAX_MARKDOWN_LENGTH): Result {
         require(maxLength >= MIN_LIMIT_LENGTH)
-        val normalized = stripUnsafeControls(
-            raw.replace("\r\n", "\n").replace('\r', '\n')
-        ).trim()
+        val normalized = stripUnsafeControls(raw.replace("\r\n", "\n").replace('\r', '\n')).trim()
         if (normalized.length <= maxLength) return Result(normalized, truncated = false)
 
         var end = maxLength
-        if (end < normalized.length &&
-            Character.isHighSurrogate(normalized[end - 1]) &&
-            Character.isLowSurrogate(normalized[end])
-        ) {
-            end -= 1
-        }
-        val preferredFloor = maxLength * 3 / 4
-        val paragraphBoundary = normalized.lastIndexOf("\n\n", startIndex = end - 1)
-        val lineBoundary = normalized.lastIndexOf('\n', startIndex = end - 1)
-        end = when {
-            paragraphBoundary >= preferredFloor -> paragraphBoundary
-            lineBoundary >= preferredFloor -> lineBoundary
-            else -> end
-        }
+        if (end < normalized.length && Character.isHighSurrogate(normalized[end - 1]) && Character.isLowSurrogate(normalized[end])) end--
+        val floor = maxLength * 3 / 4
+        val para = normalized.lastIndexOf("\n\n", startIndex = end - 1)
+        val line = normalized.lastIndexOf('\n', startIndex = end - 1)
+        end = when { para >= floor -> para; line >= floor -> line; else -> end }
 
         val clipped = normalized.substring(0, end).trimEnd()
         val closingFence = findOpenFenceClosingMarker(clipped)
-        return Result(
-            markdown = buildString(clipped.length + (closingFence?.length ?: 0) + 1) {
-                append(clipped)
-                if (closingFence != null) append('\n').append(closingFence)
-            },
-            truncated = true
-        )
+        return Result(if (closingFence != null) "$clipped\n$closingFence" else clipped, truncated = true)
     }
 
     private fun stripUnsafeControls(value: String): String = buildString(value.length) {
-        var index = 0
-        while (index < value.length) {
-            val current = value[index]
+        var i = 0
+        while (i < value.length) {
+            val c = value[i]
             when {
-                Character.isHighSurrogate(current) -> {
-                    val next = value.getOrNull(index + 1)
-                    if (next != null && Character.isLowSurrogate(next)) {
-                        append(current).append(next)
-                        index += 2
-                        continue
-                    }
+                Character.isHighSurrogate(c) -> {
+                    val next = value.getOrNull(i + 1)
+                    if (next != null && Character.isLowSurrogate(next)) { append(c).append(next); i += 2; continue }
                 }
-                Character.isLowSurrogate(current) -> Unit
-                current == '\n' || current == '\t' || !Character.isISOControl(current) -> append(current)
+                Character.isLowSurrogate(c) -> Unit
+                c == '\n' || c == '\t' || !Character.isISOControl(c) -> append(c)
             }
-            index += 1
+            i++
         }
     }
 
-    /** 若安全截断发生在围栏代码块内部，补齐闭合标记，避免余下说明全部被当成代码。 */
     private fun findOpenFenceClosingMarker(markdown: String): String? {
-        var openFence: Fence? = null
+        var open: Fence? = null
         markdown.lineSequence().forEach { line ->
-            val marker = fenceAtLineStart(line) ?: return@forEach
-            val current = openFence
-            if (current == null) {
-                openFence = marker
-            } else if (current.character == marker.character &&
-                marker.length >= current.length && !marker.hasTrailingContent
-            ) {
-                openFence = null
+            val indent = line.takeWhile { it == ' ' }.length
+            if (indent > 3) return@forEach
+            val t = line.substring(indent)
+            val ch = t.firstOrNull()?.takeIf { it == '`' || it == '~' } ?: return@forEach
+            val len = t.takeWhile { it == ch }.length
+            if (len < 3) return@forEach
+            val m = Fence(ch, len, t.drop(len).isNotBlank())
+            val cur = open
+            open = when {
+                cur == null -> m
+                cur.character == m.character && m.length >= cur.length && !m.hasTrailingContent -> null
+                else -> cur
             }
         }
-        return openFence?.let { fence -> fence.character.toString().repeat(fence.length) }
+        return open?.let { it.character.toString().repeat(it.length) }
     }
-
-    private fun fenceAtLineStart(line: String): Fence? {
-        val trimmed = line.dropWhile { it == ' ' || it == '\t' }
-        val character = trimmed.firstOrNull()?.takeIf { it == '`' || it == '~' } ?: return null
-        val length = trimmed.takeWhile { it == character }.length
-        return if (length >= 3) {
-            Fence(character, length, trimmed.drop(length).isNotBlank())
-        } else {
-            null
-        }
-    }
-
-    private data class Fence(
-        val character: Char,
-        val length: Int,
-        val hasTrailingContent: Boolean
-    )
-
-    private const val MIN_LIMIT_LENGTH = 64
 }

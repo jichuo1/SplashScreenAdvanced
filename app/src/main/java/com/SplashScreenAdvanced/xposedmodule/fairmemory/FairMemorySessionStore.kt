@@ -55,7 +55,7 @@ object FairMemorySessionStore {
         val snapshot = synchronized(activityLock) { liveActivities.toList() }
         snapshot.forEach { activity ->
             if (!activity.isDestroyed) {
-                runCatching { activity.trimUiMemory(critical) }
+                try { activity.trimUiMemory(critical) } catch (_: Throwable) {}
             }
         }
     }

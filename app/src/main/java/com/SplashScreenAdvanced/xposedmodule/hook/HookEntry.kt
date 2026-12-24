@@ -18,11 +18,14 @@ import io.github.libxposed.api.XposedModuleInterface
  * libxposed 模块入口：兼容 API 101 与 API 102（含热重载）
  */
 class HookEntry : XposedModule() {
-    private lateinit var processName: String
+    @Volatile
+    private var processName: String = ""
+    @Volatile
     private var isSystemServer: Boolean = false
 
     override fun onModuleLoaded(param: XposedModuleInterface.ModuleLoadedParam) {
-        initModule(param.processName, param.isSystemServer)
+        val proc: String? = param.processName
+        initModule(proc.orEmpty(), param.isSystemServer)
     }
 
     /**
@@ -108,18 +111,21 @@ class HookEntry : XposedModule() {
      */
     override fun onHotReloaded(param: XposedModuleInterface.HotReloadedParam) {
         if (apiVersion < XposedInterface.API_102) return
+        val proc: String = (param.processName as String?).orEmpty()
         val state = param.savedInstanceState as? Array<*>
-        val savedClassLoader = (state?.getOrNull(0) as? ClassLoader) ?: javaClass.classLoader!!
-        MeguvizHookRuntime.cleanupReloadedHandles(this, param.processName, savedClassLoader, param)
+        val savedClassLoader = (state?.getOrNull(0) as? ClassLoader)
+            ?: javaClass.classLoader
+            ?: ClassLoader.getSystemClassLoader()
+        MeguvizHookRuntime.cleanupReloadedHandles(this, proc, savedClassLoader, param)
 
-        initModule(param.processName, param.isSystemServer)
+        initModule(proc, param.isSystemServer)
 
         if (state == null) return
         when {
             param.isSystemServer ->
                 (state.getOrNull(0) as? ClassLoader)?.let { AndroidHooker.init(this, it) }
 
-            param.processName == Scope.SYSTEM_UI -> {
+            proc == Scope.SYSTEM_UI -> {
                 val appContext = state.getOrNull(1) as? Context
                 val classLoader = (state.getOrNull(0) as? ClassLoader) ?: appContext?.classLoader ?: return
                 SystemUIHooker.reHook(this, classLoader, appContext)

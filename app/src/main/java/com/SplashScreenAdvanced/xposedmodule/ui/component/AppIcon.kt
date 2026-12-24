@@ -88,7 +88,7 @@ fun NativeSettingsActivity.bindAppIcon(
                 }
             }, RETRY_CAPACITY_DELAY_MS)
         }
-        FlightCache.Status.REJECTED_CLOSED -> Unit
+        FlightCache.Status.REJECTED_CLOSED, null -> Unit
     }
 }
 
